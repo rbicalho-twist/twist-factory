@@ -10,7 +10,7 @@ An opinionated starter template for building full-stack Next.js apps.
 - **[Tailwind 4](https://tailwindcss.com/)**
 - **[Shadcn + Base UI](https://base-ui.com/)**
 - **[TanStack Query](https://tanstack.com/query)**
-- **[Lucide React](https://lucide.dev/)**
+- **[Phosphor Icons](https://phosphoricons.com/)**
 - **[ESLint + Prettier](https://prettier.io/)**
 
 ## Features
