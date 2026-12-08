@@ -1,18 +1,14 @@
 import type { Gh } from './gh'
 
-// The labels are the factory's state machine. A trigger label comes off when
-// a job takes the item, `agent:in-progress` goes on, and the job ends by
-// putting on the next label: `agent:review`, `agent:implement`,
-// `needs-a-human`, or `agent:blocked`.
+// The labels are the PR half of the factory's state machine. Issues live in
+// the store, so these are the only labels the factory creates or reads.
+// `agent:review` asks for a review; `agent:in-progress` goes on while the
+// review job holds the PR; `agent:blocked` goes on when it fails.
 
 export const LABEL = {
-  explore: 'agent:explore',
-  implement: 'agent:implement',
   review: 'agent:review',
-  implementSpec: 'agent:implement-spec',
   inProgress: 'agent:in-progress',
   blocked: 'agent:blocked',
-  needsAHuman: 'needs-a-human',
 } as const
 
 type LabelSpec = {
@@ -23,24 +19,9 @@ type LabelSpec = {
 
 const LABELS: readonly LabelSpec[] = [
   {
-    name: LABEL.explore,
-    color: '5319E7',
-    description: 'Ask the factory to explore this issue',
-  },
-  {
-    name: LABEL.implement,
-    color: '5319E7',
-    description: 'Hand this issue to the implementer agent',
-  },
-  {
     name: LABEL.review,
     color: '5319E7',
     description: "Ask the factory's reviewer to read this pull request",
-  },
-  {
-    name: LABEL.implementSpec,
-    color: '5319E7',
-    description: 'Work this spec through the implement-spec queue',
   },
   {
     name: LABEL.inProgress,
@@ -51,11 +32,6 @@ const LABELS: readonly LabelSpec[] = [
     name: LABEL.blocked,
     color: 'B60205',
     description: 'An agent run failed here. Its comment says how to retry',
-  },
-  {
-    name: LABEL.needsAHuman,
-    color: 'D93F0B',
-    description: 'The factory stopped here',
   },
 ]
 

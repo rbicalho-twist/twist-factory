@@ -2,14 +2,20 @@
 
 A software factory for our frontend repos. It has two parts:
 
-- **The daemon**, in `factory/`. It runs in the background on a Mac, watches
-  GitHub labels across every registered repo, and runs Claude Code agents to
-  explore issues, implement them, review pull requests and work through
-  specs. Collaborators drive it with labels; the operator manages it from a
-  CLI.
-- **The dashboard** (coming later), the Next.js app at the root of this repo.
-  It will read the daemon's SQLite store to show repos, jobs and their
-  events, and write to it to pause a repo or queue a job to run now.
+- **The daemon**, in `factory/`. It runs in the background on a Mac, takes
+  local issues from its SQLite store and `agent:review` PRs from every
+  registered repo, and runs Claude Code agents to explore issues, implement
+  them, review pull requests and work through specs. The operator manages
+  repos from a CLI.
+- **The dashboard**, the Next.js app at the root of this repo
+  (`npm run dashboard`, on http://127.0.0.1:3000). It reads and writes the
+  daemon's store: a board of every issue (Queue, In progress, In review,
+  Needs attention, Done), a dialog to file a new issue, and a side sheet to
+  edit an issue, change its status (which is how you retry, park or close
+  it), and read its activity, jobs and PR.
+
+Issues live in the factory's store as `LOC-<id>`, never on GitHub. GitHub
+stays the git host and the place PRs are opened, reviewed and merged.
 
 ## Quick start
 
@@ -19,15 +25,16 @@ See [the factory doc](factory/docs/factory.md#prerequisites).
 ```sh
 npm ci
 npm run factory -- repo add acme/web        # register a repo you can write to
-npm run factory                             # watch its labels until Ctrl-C
+npm run factory                             # watch it until Ctrl-C
 npm run factory -- service install          # or run it in the background with launchd
 ```
 
-Then file an issue for that repo from the dashboard (`npm run dashboard`)
-and watch a draft PR appear.
+Then start the dashboard (`npm run dashboard`), file an issue for that
+repo, and watch its card move to In review as a draft PR appears.
 
 [`factory/docs/factory.md`](factory/docs/factory.md) covers the rest: the
-CLI, the label protocol and retries, per-repo overrides, the files the
+CLI, the dashboard, local issues and their statuses, retries, the PR label
+protocol, per-repo overrides, the files the
 factory keeps, stopping and crashes, and what the agents can reach.
 
 ## Development

@@ -11,29 +11,11 @@ import { staleNotice, sweepStale, sweepStaleIssues } from './sweep'
 
 describe('staleNotice', () => {
   it('tells a PR to re-add agent:review', () => {
-    expect(staleNotice('pr', [])).toContain('Re-add `agent:review` to retry.')
-  })
-
-  it('tells an explored issue to re-add agent:explore', () => {
-    expect(staleNotice('issue', [])).toContain(
-      'Re-add `agent:explore` to retry.',
-    )
-  })
-
-  it('tells a spec ticket how to go back in the queue', () => {
-    expect(staleNotice('issue', ['spec:4', 'agent:in-progress'])).toContain(
-      'Take `agent:blocked` off to put it back in the queue.',
-    )
-  })
-
-  it('tells a spec to close what its decompose wrote before it retries', () => {
-    expect(staleNotice('issue', ['agent:implement-spec'])).toContain(
-      'Close any tickets it wrote, then take `agent:blocked` off to retry.',
-    )
+    expect(staleNotice()).toContain('Re-add `agent:review` to retry.')
   })
 
   it('is a status line, so no later agent reads it as part of the ticket', () => {
-    expect(staleNotice('issue', [])).toContain('<!-- factory:status -->')
+    expect(staleNotice()).toContain('<!-- factory:status -->')
   })
 })
 
@@ -41,7 +23,7 @@ type Call =
   | { kind: 'labels'; target: Target; change: LabelChange }
   | { kind: 'comment'; target: Target; body: string }
 
-const fakeGh = (inProgress: { issue: number[]; pr: number[] }) => {
+const fakeGh = (inProgress: number[]) => {
   const calls: Call[] = []
   const listed: string[][] = []
   const gh: Gh = {
@@ -49,9 +31,8 @@ const fakeGh = (inProgress: { issue: number[]; pr: number[] }) => {
     text: () => Promise.reject(new Error('not used')),
     json: <T>(args: readonly string[]) => {
       listed.push([...args])
-      const kind = args[0] as 'issue' | 'pr'
       return Promise.resolve(
-        inProgress[kind].map((number) => ({
+        inProgress.map((number) => ({
           number,
           labels: [{ name: 'agent:in-progress' }],
         })) as T,
@@ -71,15 +52,17 @@ const fakeGh = (inProgress: { issue: number[]; pr: number[] }) => {
 
 describe('sweepStale', () => {
   it('parks nothing when nothing is in progress', async () => {
-    const { gh, calls } = fakeGh({ issue: [], pr: [] })
+    const { gh, calls } = fakeGh([])
     expect(await sweepStale(gh)).toBe(0)
     expect(calls).toEqual([])
   })
 
-  it('lists open issues and PRs labelled agent:in-progress', async () => {
-    const { gh, listed } = fakeGh({ issue: [], pr: [] })
+  it('lists only open PRs labelled agent:in-progress', async () => {
+    const { gh, listed } = fakeGh([])
     await sweepStale(gh)
-    expect(listed.map((args) => args[0])).toEqual(['issue', 'pr'])
+    expect(listed.map((args) => args.slice(0, 2).join(' '))).toEqual([
+      'pr list',
+    ])
     for (const args of listed) {
       expect(args).toEqual(
         expect.arrayContaining([
@@ -92,29 +75,19 @@ describe('sweepStale', () => {
     }
   })
 
-  it('swaps agent:in-progress for agent:blocked on every item and says why', async () => {
-    const { gh, calls } = fakeGh({ issue: [3], pr: [7] })
-    expect(await sweepStale(gh)).toBe(2)
+  it('swaps agent:in-progress for agent:blocked on every PR and says why', async () => {
+    const { gh, calls } = fakeGh([7])
+    expect(await sweepStale(gh)).toBe(1)
     expect(calls).toEqual([
       {
         kind: 'labels',
-        target: { kind: 'issue', number: 3 },
-        change: { remove: ['agent:in-progress'], add: ['agent:blocked'] },
-      },
-      {
-        kind: 'comment',
-        target: { kind: 'issue', number: 3 },
-        body: staleNotice('issue', ['agent:in-progress']),
-      },
-      {
-        kind: 'labels',
         target: { kind: 'pr', number: 7 },
         change: { remove: ['agent:in-progress'], add: ['agent:blocked'] },
       },
       {
         kind: 'comment',
         target: { kind: 'pr', number: 7 },
-        body: staleNotice('pr', ['agent:in-progress']),
+        body: staleNotice(),
       },
     ])
   })

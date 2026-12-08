@@ -27,7 +27,7 @@ import { pruneOldWorktrees } from './workspace'
 
 // The factory's command line.
 //
-//   npm run factory                                    watch the labels and ready issues until Ctrl-C
+//   npm run factory                                    watch review PRs and ready issues until Ctrl-C
 //   npm run factory -- run <owner/name> review <pr>
 //   npm run factory -- run <owner/name> implement <LOC-n|n>
 //   npm run factory -- run <owner/name> explore

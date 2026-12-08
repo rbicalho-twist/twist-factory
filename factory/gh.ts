@@ -7,8 +7,9 @@ import { run, type Log } from './shell'
 // about one repo names it through GH_REPO, so `gh` never guesses it from the
 // remotes; only cross-repo calls such as `gh search` run without it.
 
+/** A pull request. Issues live in the store; the factory never touches GitHub's. */
 export type Target = {
-  readonly kind: 'issue' | 'pr'
+  readonly kind: 'pr'
   readonly number: number | string
 }
 

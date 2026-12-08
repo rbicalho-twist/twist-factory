@@ -12,7 +12,7 @@ import { remainingMs, type Workspace } from './workspace'
 //
 // What follows is a speed bump, not a security boundary: the agent starts
 // with no GitHub token in its environment, a `gh` that is logged out, and a
-// `git` that cannot push. An agent that wanders into `gh issue close` or
+// `git` that cannot push. An agent that wanders into `gh pr merge` or
 // `git push` fails instead of succeeding. Anything that really wants your
 // credentials can still read them from your keychain.
 

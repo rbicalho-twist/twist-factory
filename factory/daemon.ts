@@ -84,7 +84,7 @@ const activeRepos = (store: Store): RepoRecord[] =>
 /**
  * Creates any missing factory labels in each active repo not yet in
  * `prepared`, and adds it there. Run at startup and every tick, so a repo
- * registered while the daemon runs is ready for collaborators straight away.
+ * registered while the daemon runs can take `agent:review` straight away.
  */
 export const ensureRepoLabels = async (
   store: Store,

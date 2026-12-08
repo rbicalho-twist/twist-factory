@@ -10,8 +10,8 @@ import { implementProblem, type IssueReader } from './store/issues'
 import type { ClaimKind } from './store/store'
 import type { IssueRecord } from './store/types'
 
-// One look at the trigger labels across every active repo. It costs one
-// `gh search` per label, however many repos are registered. GitHub's search
+// One look at the `agent:review` label across every active repo. It costs one
+// `gh search prs`, however many repos are registered. GitHub's search
 // index can fail, and it lags behind label changes, so there is a slower
 // path that lists each repo on its own: the daemon takes it when the search
 // fails, or when the item it picked turns out not to carry its label any
@@ -30,7 +30,7 @@ export type GhRun = (
 /** The jobs the store's issues ask for. */
 type StoreKind = ClaimKind
 
-/** The jobs GitHub's labels ask for. */
+/** The jobs GitHub's labels ask for: only review, on PRs. */
 type GithubKind = Exclude<keyof RepoItems, StoreKind>
 
 type ImplementJob = Extract<SingleJob, { kind: 'implement' }>
@@ -41,14 +41,9 @@ export type GithubJob = Exclude<SingleJob, ImplementJob>
 type Source = {
   readonly kind: GithubKind
   readonly label: string
-  /** `gh search prs` or `gh pr list`. */
-  readonly search: 'prs' | 'issues'
-  readonly list: 'pr' | 'issue'
 }
 
-const SOURCES: readonly Source[] = [
-  { kind: 'review', label: LABEL.review, search: 'prs', list: 'pr' },
-]
+const SOURCES: readonly Source[] = [{ kind: 'review', label: LABEL.review }]
 
 const LIMIT = '1000'
 
@@ -81,7 +76,7 @@ const bySearch = async (
     const found = JSON.parse(
       await gh([
         'search',
-        source.search,
+        'prs',
         '--state',
         'open',
         '--label',
@@ -157,7 +152,7 @@ const listOpen = async (
     JSON.parse(
       await gh(
         [
-          source.list,
+          'pr',
           'list',
           '--state',
           'open',
@@ -185,13 +180,7 @@ export const isStillWanted = async (
   const source = SOURCE_OF[job.kind]
   const viewed = JSON.parse(
     await gh(
-      [
-        source.list,
-        'view',
-        String(itemNumber(job.item)),
-        '--json',
-        'state,labels',
-      ],
+      ['pr', 'view', String(itemNumber(job.item)), '--json', 'state,labels'],
       {
         repo: job.repo,
       },

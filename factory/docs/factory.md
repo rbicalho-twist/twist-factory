@@ -1,11 +1,14 @@
 # The factory
 
 The factory is a daemon on your Mac that works GitHub repos for you. It
-watches labels on issues and pull requests across every repo in its registry
-and runs a Claude Code agent for each job: explore an issue, implement it,
-review a pull request, or work through a spec. One factory, installed once,
-works all the registered repos. Target repos need nothing factory-specific
-committed in them.
+takes issues from its own store, which you fill and watch from the
+dashboard, and `agent:review` labels on pull requests across every repo in
+its registry, and runs a Claude Code agent for each job: explore an issue,
+implement it, review a pull request, or work through a spec. One factory,
+installed once, works all the registered repos. Target repos need nothing
+factory-specific committed in them. GitHub stays the git host and the place
+where PRs are opened, reviewed and merged; the factory never reads or writes
+GitHub issues.
 
 The code is in `factory/`. The agent scripts and their prompts are in
 `factory/agent-workflows/`, the skills the agents get (`pr`, `code-review`)
@@ -60,8 +63,9 @@ reason, and the other repos keep working. Each startup checks again, and
 re-enables a repo whose access is back.
 
 At startup, and on the first poll after a repo is registered, the daemon
-creates any of its labels the repo is missing, so collaborators can start
-labelling straight away.
+creates any of its three PR labels (`agent:review`, `agent:in-progress`,
+`agent:blocked`) the repo is missing. It creates no other labels, and leaves
+the repo's existing labels alone.
 
 ### Run in the background
 
@@ -95,80 +99,136 @@ factory holding the lock) retries about every ten seconds. Check
 | `FACTORY_INTERVAL`    | `30`               | Seconds between polls when there is no work. |
 | `FACTORY_CONCURRENCY` | `1`                | How many jobs run at once.                   |
 
-Polling costs one `gh search` per factory label per tick, however many repos
-are registered. When the search fails or looks stale, the factory lists each
-repo instead.
+Polling costs one `gh search prs` for `agent:review` per tick, however many
+repos are registered, plus one `gh pr list` per repo with issues in review.
+When the search fails or looks stale, the factory lists each repo's PRs
+instead.
 
-## The label protocol
+## The dashboard
 
-Collaborators drive the factory with labels. Any person with write access to
-a repo can.
+```sh
+npm run dashboard    # http://127.0.0.1:3000
+```
 
-| Label on                       | Job                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR was opened for, found in the store by PR number (none for a PR the factory did not open). Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
+The dashboard is the Next.js app at the root of this checkout. It runs on
+localhost with no auth, and reads and writes the same store the daemon
+does, so what it shows is what the daemon is doing. It refreshes every five
+seconds.
 
-Implement work is not a label: it is every `ready` issue in the factory's
-store, filed from the dashboard and shown as `LOC-<id>`. The implement job
-claims the issue (`ready` to `in-progress`; an issue the operator moved
-first is skipped), builds it on `agent/loc-<id>-<stamp>`, and opens a draft
-PR labelled `agent:review` whose footer names the ticket (`Factory ticket
-LOC-<id>`) with its title and description folded below. The issue then
-records the PR and moves to `in-review`. A failed or interrupted job moves
-it to `blocked`, with an `error` activity entry giving the job id, the
-reason, the log tail and how to retry: set the issue back to `ready` on the
-dashboard. Issues a dead daemon left `in-progress` are moved to `blocked`
-the same way at startup.
+- **The board** has five columns, filtered by repo: Queue, In progress, In
+  review, Needs attention and Done. Done shows the last 7 days unless you
+  switch on "All of Done".
+- **New issue** asks for a repo (active or paused; disabled repos are left
+  out), a title and a description, and files the issue as `ready`.
+- **Clicking a card** opens a side sheet: edit the title and description,
+  change the status, read the activity timeline, follow the jobs to their
+  logs, and open the PR. Editing and the status select are locked while the
+  issue is `in-progress`.
 
-Spec work is a `spec` issue in the store. Each turn moves the repo's first
-spec with work on by one step. A spec with no children is decomposed: the
-job claims it (`spec` to `in-progress`, so its description holds still),
-the agent cuts it into an ordered queue, and the factory files each ticket
-as a `queued` child with a `position` and the positions it depends on, then
-sets the spec back to `spec`. Otherwise the job builds the frontier child,
-the lowest-position `queued` one whose dependencies are all `in-review` or
-`done`, exactly as implement builds a ready issue but on
+## Local issues
+
+Every issue lives in the factory's store, never on GitHub. Each has a
+global id shown as `LOC-<id>` (`LOC-42`), which can't be mistaken for a PR
+number, and one status:
+
+| Status        | Column          | Meaning                                         |
+| ------------- | --------------- | ----------------------------------------------- |
+| `hold`        | Queue           | Parked by you. The factory leaves it alone.     |
+| `explore`     | Queue           | Waiting for the repo's explore batch.           |
+| `ready`       | Queue           | Waiting for implement. New issues start here.   |
+| `spec`        | Queue           | A spec with work left.                          |
+| `queued`      | Queue           | A spec child waiting its turn.                  |
+| `in-progress` | In progress     | A job holds it.                                 |
+| `in-review`   | In review       | Its PR is open.                                 |
+| `blocked`     | Needs attention | A job failed or was interrupted.                |
+| `needs-human` | Needs attention | Explore, or a PR closed unmerged, stopped here. |
+| `done`        | Done            | Its PR merged, or every spec child is done.     |
+| `wontfix`     | Done            | Closed by you.                                  |
+| `duplicate`   | Done            | Explore found it duplicates another issue.      |
+
+The factory takes the oldest waiting issue first. Every status change, by
+the daemon or the dashboard, names the status it expects to replace, so
+when you and the daemon change the same issue at once one wins and the
+other notices: the daemon skips an issue you moved before it could claim
+it. Issues are never deleted.
+
+The factory writes what it does to an issue as **activity**, shown in the
+side sheet: a `finding` is explore's output, which the implementer reads in
+its ticket; a `status` is a progress note; an `error` is a failed job, with
+its job id, the reason, the tail of its log and how to retry.
+
+**To retry, set the issue back to its queue status from the dashboard:**
+`ready` for an implement, `explore` for an explore, `spec` for a spec's
+decompose, `queued` for a spec child. No GitHub access or CLI needed. Set it
+to `hold` to park it, or `wontfix` to drop it.
+
+### Implement
+
+Implement work is every `ready` issue. The implement job claims the issue
+(`ready` to `in-progress`), builds it on `agent/loc-<id>-<stamp>`, and opens
+a draft PR labelled `agent:review` whose footer names the ticket (`Factory
+ticket LOC-<id>`) with its title and description folded below. The issue
+then records the PR and moves to `in-review`. A failed or interrupted job
+moves it to `blocked` with an `error` entry.
+
+Each tick the daemon checks the PRs of `in-review` issues, with one `gh pr
+list` per repo that has any. A merged PR moves its issue to `done`. One
+closed without merging moves it to `needs-human`, with a `status` entry
+saying so. An open PR leaves it in review.
+
+### Explore
+
+Explore work is every `explore` issue in a repo, explored as one batch. The
+job claims each (`explore` to `in-progress`), and the agent reads the batch,
+the repo's other open issues and the code, and returns a plan. The factory
+checks the plan, then records each issue's findings as a `finding` entry.
+Screenshots stay in the job's run dir, where the findings point. An easy
+call moves to `ready`; anything else to `needs-human`; a duplicate of a
+batch issue or another open issue moves to `duplicate`, pointing at the
+issue it duplicates. A refused plan or failed run moves the batch to
+`blocked` with an `error` entry.
+
+### Spec
+
+A spec is an issue in `spec` status. Each turn moves the repo's first spec
+with work on by one step. A spec with no children is decomposed: the job
+claims it (`spec` to `in-progress`, so its description holds still), the
+agent cuts it into an ordered queue, and the factory files each one as a
+`queued` **spec child** with a `position` and the positions it depends on,
+then sets the spec back to `spec`. Otherwise the job builds the frontier
+child, the lowest-position `queued` one whose dependencies are all
+`in-review` or `done`, exactly as implement builds a ready issue but on
 `agent/spec-loc-<spec>-loc-<ticket>-<stamp>`, with a PR footer naming the
 ticket and its spec. Once every child is `done` the spec moves to `done`;
 while every child is at least in review there is nothing to do. A failed
 decompose moves the spec to `blocked`, and a failed child build moves the
 child to `blocked`, each with an `error` entry. The queue skips `blocked`,
-`needs-human` and `hold` children: set one back to `queued` to put it back
-in line, or the spec back to `spec` to decompose it again.
+`needs-human` and `hold` children, so the rest of the spec carries on.
 
-Explore work is not a label either: it is every `explore` issue in a repo,
-explored as one batch. The job claims each (`explore` to `in-progress`),
-and the agent reads the batch, the repo's other open issues and the code,
-and returns a plan. The factory checks the plan, then records each issue's
-findings as a `finding` activity entry, which the implementer later reads
-in its ticket. Screenshots stay in the job's run dir, where the findings
-point. An easy call moves to `ready`; anything else to `needs-human`; a
-duplicate of a batch issue or another open issue moves to `duplicate`,
-pointing at the issue it duplicates. A refused plan or failed run moves
-the batch to `blocked` with an `error` entry: set the issues back to
-`explore` on the dashboard to retry.
+## The label protocol
 
-Each tick the daemon checks the PRs of `in-review` issues, with one `gh pr
-list` per repo that has any. A merged PR moves its issue to `done`. One
-closed without merging moves it to `needs-human`, with a `status` activity
-entry saying so. An open PR leaves it in review.
+Labels drive the factory on pull requests only. Anyone with write access to
+a repo can apply them.
+
+| Label               | What it means                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent:review`      | Asks for a review. Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR was opened for, found in the store by PR number (none for a PR the factory did not open). Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
+| `agent:in-progress` | The review job holds the PR. It replaces `agent:review` when the job starts.                                                                                                                                                                                                                                                                  |
+| `agent:blocked`     | The review failed. A comment says what went wrong: the job id, how to retry, and the tail of its log.                                                                                                                                                                                                                                         |
+
+**To retry a review, put `agent:review` back.** No factory access needed.
+
+The factory's status comments on PRs carry a hidden `<!-- factory:status -->`
+marker, so they can be told apart from what people wrote.
+
+## Priority
 
 Jobs run in this order of priority across all repos: review, then implement,
 then explore, then spec. Within one level the repos take turns, so a busy
 repo cannot starve the others. After a job the daemon polls again at once,
 so a chain (explore, implement, review) moves on without waiting.
 
-A job takes the trigger label off and puts `agent:in-progress` on. It ends by
-putting on the next label, or `agent:blocked` with a comment saying what went
-wrong: the job id, how to retry, and the tail of its log.
-
-**To retry, put the trigger label back.** No factory access needed.
-
-Factory status comments carry a hidden `<!-- factory:status -->` marker, so
-no later agent reads them as part of a ticket. Comments reach an agent only
-from people with write access to the repo.
-
-### Run now, from the dashboard
+## Run now, from the dashboard
 
 The dashboard (or anything else that can write the store) queues a job by
 inserting a `run-job` row in the `commands` table, with the repo and a
@@ -187,7 +247,7 @@ which must be `ready` (for implement) or `spec` (for spec) in that repo. A
 spec payload without one works the repo's first spec with work.
 
 The daemon reads pending commands on its next tick and runs them ahead of
-any label-driven work, oldest first. A command waits while the same item (or
+any other work, oldest first. A command waits while the same item (or
 the same repo's explore or spec job) is already running. When its job starts
 the command is marked consumed, so a job that takes the daemon down is not
 run again; when the job ends its `result` says how it went and names the job
@@ -217,36 +277,39 @@ default branch, never from the branch under review.
 
 Everything lives in the factory home, `~/.twist-factory` by default:
 
-| Path                     | What it is                                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `factory.db`             | The store (SQLite): repos, jobs, events, commands. The dashboard reads it.                     |
-| `factory.log`            | Every line the factory printed.                                                                |
-| `daemon.log`             | The launchd service's stdout and stderr, crashes included.                                     |
-| `daemon.lock`            | One factory per machine. A lock left by a dead daemon is taken over.                           |
-| `clones/<owner>/<name>/` | The factory's own clone of each repo, fetched before every job.                                |
-| `runs/<job id>/`         | A job's inputs, outputs (`pr-body.md`, `plan.json`, …), `evidence/` screenshots and `log.txt`. |
-| `work/<job id>/`         | A job's worktree, detached at a commit fetched from `origin`.                                  |
-| `agent-gh-config/`       | The empty `gh` config the agents get.                                                          |
+| Path                     | What it is                                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `factory.db`             | The store (SQLite): repos, issues and their activity, jobs, events, commands. The dashboard reads and writes it. |
+| `factory.log`            | Every line the factory printed.                                                                                  |
+| `daemon.log`             | The launchd service's stdout and stderr, crashes included.                                                       |
+| `daemon.lock`            | One factory per machine. A lock left by a dead daemon is taken over.                                             |
+| `clones/<owner>/<name>/` | The factory's own clone of each repo, fetched before every job.                                                  |
+| `runs/<job id>/`         | A job's inputs, outputs (`pr-body.md`, `plan.json`, …), `evidence/` screenshots and `log.txt`.                   |
+| `work/<job id>/`         | A job's worktree, detached at a commit fetched from `origin`.                                                    |
+| `agent-gh-config/`       | The empty `gh` config the agents get.                                                                            |
 
-The job id in every status comment names its run dir. A worktree is removed
+The job id in a status comment or `error` entry names its run dir. A worktree is removed
 when its job succeeds and kept for three days when it fails, so you can look
 at what the agent left.
 
 ## Stopping, crashing, timing out
 
 Ctrl-C (or SIGTERM, which `service uninstall` sends) kills the running job's
-whole process tree, dev server included, marks its item `agent:blocked` with
-a comment, and exits. A second Ctrl-C quits at once.
+whole process tree, dev server included, moves its issue to `blocked` with
+an `error` entry (or labels its PR `agent:blocked` with a comment), and
+exits. A second Ctrl-C quits at once.
 Under launchd the daemon gets two minutes to do that cleanup before launchd
 kills it outright.
 
-On startup, anything a dead daemon left `agent:in-progress` is moved to
-`agent:blocked`, and its job record is marked blocked. The factory never retries
-it on its own, because a job that took the daemon down could do it again. Put the trigger
-label back once you have looked.
+On startup, any issue a dead daemon left `in-progress` is moved to
+`blocked` with an `error` entry, any PR it left `agent:in-progress` is moved
+to `agent:blocked` with a comment, and its job record is marked blocked. The
+factory never retries either on its own, because a job that took the daemon
+down could do it again. Once you have looked, set the issue back to its
+queue status on the dashboard, or put `agent:review` back on the PR.
 
 Each job has a time limit covering setup and the agent run: explore,
-implement and review 45 minutes, decompose 30, a spec ticket 60. The daemon
+implement and review 45 minutes, decompose 30, a spec child 60. The daemon
 keeps the Mac awake with `caffeinate -i` while a job runs, but does nothing
 while the Mac is asleep.
 
@@ -258,8 +321,9 @@ an empty directory) and a `git` whose credential helpers are cleared, under
 the `agent-factory[bot]` identity. The daemon does every push, comment and
 label change. This slows a wandering agent down but does not stop a determined one, which
 can still read your keychain. The real defence is who can reach an agent at
-all. Only collaborators can apply labels, only comments from people with write
-access reach an agent, and the reviewer refuses fork PRs.
+all. Issues come only from your local store, never from GitHub, only
+collaborators can apply `agent:review`, no GitHub comment reaches an agent,
+and the reviewer refuses fork PRs.
 
 The agent scripts, prompts and skills come from this checkout, never from the
 branch under review, so a pull request cannot rewrite its own reviewer. The
