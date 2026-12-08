@@ -71,14 +71,21 @@ const escapeHtml = (text: string): string =>
   text.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
 
 /**
- * The lines that end a factory PR's body: the ticket it builds, and what the
- * ticket asked, folded away so a reviewer on GitHub can read it without the
- * dashboard.
+ * The lines that end a factory PR's body: the ticket it builds (and the spec
+ * it is part of, for a spec child), and what the ticket asked, folded away so
+ * a reviewer on GitHub can read it without the dashboard.
  */
-export const ticketFooter = (issue: LocalTicket): string[] => {
+export const ticketFooter = (
+  issue: LocalTicket,
+  options: { readonly spec?: number } = {},
+): string[] => {
   const id = formatIssueId(issue.id)
+  const partOf =
+    options.spec === undefined
+      ? ''
+      : `, part of spec ${formatIssueId(options.spec)}`
   return [
-    `Factory ticket ${id}.`,
+    `Factory ticket ${id}${partOf}.`,
     '',
     `<details><summary>${id}: ${escapeHtml(issue.title)}</summary>`,
     '',

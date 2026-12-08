@@ -1,9 +1,6 @@
 import { LABEL } from './labels'
 import {
-  batchNumbers,
-  isBatchJob,
   itemNumber,
-  type BatchJob,
   type Item,
   type RepoItems,
   type SingleJob,
@@ -20,8 +17,9 @@ import type { IssueRecord } from './store/types'
 // fails, or when the item it picked turns out not to carry its label any
 // more.
 //
-// Implement and explore work is not on GitHub: it is the store's `ready`
-// and `explore` issues, which the daemon adds with `addStoreIssues`.
+// Implement, explore and spec work is not on GitHub: it is the store's
+// `ready`, `explore` and `spec` issues, which the daemon adds with
+// `addStoreIssues`.
 
 /** `gh`, as `ghText` runs it. Injected for tests. */
 export type GhRun = (
@@ -37,9 +35,8 @@ type GithubKind = Exclude<keyof RepoItems, StoreKind>
 
 type ImplementJob = Extract<SingleJob, { kind: 'implement' }>
 
-/** A job whose items carry a trigger label on GitHub. */
-export type GithubJob =
-  Exclude<SingleJob, ImplementJob> | Extract<BatchJob, { kind: 'spec' }>
+/** A job whose item carries a trigger label on GitHub. */
+export type GithubJob = Exclude<SingleJob, ImplementJob>
 
 type Source = {
   readonly kind: GithubKind
@@ -51,12 +48,6 @@ type Source = {
 
 const SOURCES: readonly Source[] = [
   { kind: 'review', label: LABEL.review, search: 'prs', list: 'pr' },
-  {
-    kind: 'spec',
-    label: LABEL.implementSpec,
-    search: 'issues',
-    list: 'issue',
-  },
 ]
 
 const LIMIT = '1000'
@@ -183,23 +174,15 @@ const listOpen = async (
   ).map(toItem)
 
 /**
- * Whether the items a job was picked for still want it: open, with its
- * trigger label, and not taken by another job (nor, for a spec, parked). A
- * search result can be minutes old; this asks GitHub directly. A batch job
- * lists its label in its repo and is wanted while every item it was picked
- * for is still in that list.
+ * Whether the item a job was picked for still wants it: open, with its
+ * trigger label, and not taken by another job. A search result can be
+ * minutes old; this asks GitHub directly.
  */
 export const isStillWanted = async (
   gh: GhRun,
   job: GithubJob,
 ): Promise<boolean> => {
   const source = SOURCE_OF[job.kind]
-  if (isBatchJob(job)) {
-    const wanting = new Set(
-      batchNumbers(job.kind, await listOpen(gh, source, job.repo)),
-    )
-    return job.items.every(({ issue }) => wanting.has(issue))
-  }
   const viewed = JSON.parse(
     await gh(
       [
@@ -224,9 +207,9 @@ export const isStillWanted = async (
 
 /**
  * The snapshot with the store's waiting issues added: each `ready` issue in
- * its repo's implement queue, each `explore` issue in its explore batch.
- * Issues in repos the snapshot does not cover (paused, disabled) are left
- * out.
+ * its repo's implement queue, each `explore` issue in its explore batch, and
+ * each `spec` in its spec batch. Issues in repos the snapshot does not cover
+ * (paused, disabled) are left out.
  */
 export const addStoreIssues = (
   snapshot: Snapshot,
@@ -239,10 +222,11 @@ export const addStoreIssues = (
         ...items,
         implement: [...items.implement],
         explore: [...items.explore],
+        spec: [...items.spec],
       },
     ]),
   )
-  for (const kind of ['implement', 'explore'] as const) {
+  for (const kind of ['implement', 'explore', 'spec'] as const) {
     for (const issue of issues[kind]) {
       merged
         .get(issue.repo.toLowerCase())

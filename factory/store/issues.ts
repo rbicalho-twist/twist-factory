@@ -63,14 +63,20 @@ export const exploreRetryHint =
 /** Reads an issue from the store. */
 export type IssueReader = (id: number) => IssueRecord | undefined
 
+/** How the operator retries a spec whose decompose left it `blocked`. */
+export const specRetryHint = 'Set it back to `spec` on the dashboard to retry.'
+
 /**
- * Why the daemon would not build local issue `id` in `repo`, or null when it
- * would: it must exist, belong to the repo and be `ready`.
+ * Why a job would not take local issue `id` in `repo` from `status`, or null
+ * when it would: it must exist, belong to the repo and be in `status`.
+ * `purpose` ends the hint for an issue in some other status.
  */
-export const implementProblem = (
+const waitingProblem = (
   repo: string,
   id: number,
   issue: IssueRecord | undefined,
+  status: IssueStatus,
+  purpose: string,
 ): string | null => {
   const name = formatIssueId(id)
   if (!issue) return `${name} does not exist.`
@@ -78,8 +84,22 @@ export const implementProblem = (
     return `${name} is in ${issue.repo}, not ${repo}.`
   }
   if (issue.status === 'in-progress') return `${name} is already in progress.`
-  if (issue.status !== 'ready') {
-    return `${name} is \`${issue.status}\`, not \`ready\`. Set it to \`ready\` on the dashboard to build it.`
+  if (issue.status !== status) {
+    return `${name} is \`${issue.status}\`, not \`${status}\`. Set it to \`${status}\` on the dashboard to ${purpose}.`
   }
   return null
 }
+
+/** Why the daemon would not build local issue `id` in `repo`, or null when it would: it must be `ready`. */
+export const implementProblem = (
+  repo: string,
+  id: number,
+  issue: IssueRecord | undefined,
+): string | null => waitingProblem(repo, id, issue, 'ready', 'build it')
+
+/** Why the daemon would not move spec `id` in `repo` on, or null when it would: it must be `spec`. */
+export const specProblem = (
+  repo: string,
+  id: number,
+  issue: IssueRecord | undefined,
+): string | null => waitingProblem(repo, id, issue, 'spec', 'work it as a spec')

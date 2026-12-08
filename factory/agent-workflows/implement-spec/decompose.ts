@@ -8,8 +8,8 @@ import { extractionPrompt } from '../shared/extraction-prompt'
 import { runWithExtraction } from '../shared/run-with-extraction'
 import { specDecompositionSchema } from './decomposition-schema'
 
-// This run writes tickets, not code. The factory creates them as issues
-// after it, from queue.json.
+// This run writes tickets, not code. The factory files them as the spec's
+// children in its store after it, from queue.json.
 const result = await runWithExtraction({
   name: 'decompose',
   agent: claudeAgent(),

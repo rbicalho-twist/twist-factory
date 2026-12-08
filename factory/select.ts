@@ -44,8 +44,9 @@ export type SingleJob =
 /**
  * A job about a repo's whole set of items: every issue in the explore batch,
  * or every spec that may have a step to take. The job lists the explore
- * batch again itself; a spec job surveys each spec's queue in this order
- * and moves the first one with work on by one step.
+ * batch again itself; a spec job surveys each spec's children in this order
+ * and moves the first spec with work on by one step. A spec job with no
+ * items lists the repo's specs itself.
  */
 export type BatchJob = {
   readonly [K in 'explore' | 'spec']: {
@@ -139,22 +140,11 @@ const turnOrder = (repos: readonly RepoRecord[], cursor?: string): string[] => {
 
 const has = (item: Item, label: string): boolean => item.labels.includes(label)
 
-const free = (items: readonly Item[], ...unless: string[]): number[] =>
+const free = (items: readonly Item[]): number[] =>
   items
     .filter((item) => !has(item, LABEL.inProgress))
-    .filter((item) => !unless.some((label) => has(item, label)))
     .map(({ number }) => number)
     .sort((a, b) => a - b)
-
-/**
- * The items a batch job of `kind` would take, oldest first. A spec whose
- * decompose failed is parked with `agent:blocked`, or every tick would
- * decompose it again.
- */
-export const batchNumbers = (
-  kind: BatchJob['kind'],
-  items: readonly Item[],
-): number[] => (kind === 'spec' ? free(items, LABEL.blocked) : free(items))
 
 /** The job of `kind` this repo's items ask for, if any, before checking what is busy. */
 const candidate = (
@@ -171,7 +161,7 @@ const candidate = (
     const issue = free(items.implement).find((n) => !isBusy({ issue: n }))
     return issue === undefined ? undefined : { kind, repo, item: { issue } }
   }
-  const numbers = batchNumbers(kind, items[kind])
+  const numbers = free(items[kind])
   return numbers.length === 0
     ? undefined
     : { kind, repo, items: issueRefs(numbers) }

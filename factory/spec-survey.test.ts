@@ -1,96 +1,112 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseQueueLines, surveyQueue, type QueueIssue } from './spec-survey'
+import { queueProblems, surveyQueue, type SpecChild } from './spec-survey'
+import type { IssueStatus } from './store/types'
 
-const ticket = (
-  number: number,
+const child = (
+  id: number,
   position: number,
-  options: { depends?: number[]; state?: string; labels?: string[] } = {},
-): QueueIssue => ({
-  number,
-  state: options.state ?? 'OPEN',
-  labels: options.labels ?? ['spec:1', 'agent:queued'],
-  body: `Part of #1\n\nPosition: ${position}\nDepends on: ${(options.depends ?? []).join(', ')}\nShape: ui-only\n\n---\n\nBody`,
-})
-
-describe('parseQueueLines', () => {
-  it('reads the position and the dependencies', () => {
-    expect(parseQueueLines('Position: 3\nDepends on: 1, 2\nShape: x')).toEqual({
-      position: 3,
-      depends: [1, 2],
-    })
-  })
-
-  it('puts a ticket with no position last and reads an empty Depends on as none', () => {
-    expect(parseQueueLines('Depends on: \nShape: x')).toEqual({
-      position: 999,
-      depends: [],
-    })
-  })
+  options: { dependsOn?: number[]; status?: IssueStatus } = {},
+): SpecChild => ({
+  id,
+  position,
+  dependsOn: options.dependsOn ?? [],
+  status: options.status ?? 'queued',
 })
 
 describe('surveyQueue', () => {
-  it('decomposes a spec that has no queue yet', () => {
+  it('decomposes a spec that has no children yet', () => {
     expect(surveyQueue([])).toEqual({ mode: 'decompose' })
   })
 
-  it('takes the lowest open position whose dependencies are closed', () => {
-    const queue = [
-      ticket(12, 2, { depends: [1] }),
-      ticket(11, 1, { state: 'CLOSED' }),
-      ticket(13, 3, { depends: [2] }),
+  it('takes the lowest queued position whose dependencies are in review or done', () => {
+    const children = [
+      child(13, 3, { dependsOn: [1, 2] }),
+      child(11, 1, { status: 'done' }),
+      child(12, 2, { status: 'in-review' }),
+      child(14, 4, { dependsOn: [3] }),
     ]
-    expect(surveyQueue(queue)).toEqual({
+    expect(surveyQueue(children)).toEqual({
       mode: 'implement',
-      ticket: 12,
-      remaining: 2,
+      ticket: 13,
+      queued: 2,
       parked: 0,
     })
   })
 
-  it('skips a ticket whose dependency is still open', () => {
-    const queue = [
-      ticket(12, 2, { depends: [1] }),
-      ticket(11, 1),
-      ticket(14, 3),
-    ]
-    expect(surveyQueue(queue)).toMatchObject({ mode: 'implement', ticket: 11 })
-    expect(surveyQueue([queue[0], queue[2]])).toMatchObject({
-      mode: 'implement',
-      ticket: 14,
-    })
+  it('skips a child whose dependency is still queued or being built', () => {
+    expect(
+      surveyQueue([
+        child(12, 2, { dependsOn: [1] }),
+        child(11, 1, { status: 'in-progress' }),
+        child(14, 3),
+      ]),
+    ).toMatchObject({ mode: 'implement', ticket: 14 })
+    expect(
+      surveyQueue([child(12, 2, { dependsOn: [1] }), child(11, 1)]),
+    ).toMatchObject({ mode: 'implement', ticket: 11 })
   })
 
-  it('skips a parked ticket, so a failure is not rebuilt every tick', () => {
-    const queue = [
-      ticket(11, 1, { labels: ['spec:1', 'agent:blocked'] }),
-      ticket(12, 2),
-    ]
-    expect(surveyQueue(queue)).toEqual({
-      mode: 'implement',
-      ticket: 12,
-      remaining: 1,
-      parked: 1,
-    })
+  it('does not count a parked dependency as met', () => {
+    expect(
+      surveyQueue([
+        child(11, 1, { status: 'blocked' }),
+        child(12, 2, { dependsOn: [1] }),
+      ]),
+    ).toEqual({ mode: 'waiting', queued: 1, parked: 1 })
   })
 
-  it('is drained when every ticket is closed', () => {
-    expect(surveyQueue([ticket(11, 1, { state: 'CLOSED' })])).toEqual({
-      mode: 'drained',
-      remaining: 0,
-      parked: 0,
-    })
+  it('skips parked children, so a failure is not rebuilt every tick', () => {
+    expect(
+      surveyQueue([
+        child(11, 1, { status: 'blocked' }),
+        child(12, 2, { status: 'needs-human' }),
+        child(13, 3, { status: 'hold' }),
+        child(14, 4),
+      ]),
+    ).toEqual({ mode: 'implement', ticket: 14, queued: 1, parked: 3 })
   })
 
-  it('is drained when the only open tickets wait on a parked one', () => {
-    const queue = [
-      ticket(11, 1, { labels: ['agent:blocked'] }),
-      ticket(12, 2, { depends: [1] }),
-    ]
-    expect(surveyQueue(queue)).toEqual({
-      mode: 'drained',
-      remaining: 1,
-      parked: 1,
-    })
+  it('has nothing to do while every child is at least in review but not all done', () => {
+    expect(
+      surveyQueue([
+        child(11, 1, { status: 'done' }),
+        child(12, 2, { status: 'in-review' }),
+      ]),
+    ).toEqual({ mode: 'waiting', queued: 0, parked: 0 })
+  })
+
+  it('is drained once every child is done', () => {
+    expect(
+      surveyQueue([
+        child(11, 1, { status: 'done' }),
+        child(12, 2, { status: 'done' }),
+      ]),
+    ).toEqual({ mode: 'drained' })
+  })
+})
+
+describe('queueProblems', () => {
+  const ticket = (position: number, dependsOn: number[] = []) => ({
+    position,
+    dependsOn,
+  })
+
+  it('accepts distinct positions that depend on earlier ones', () => {
+    expect(
+      queueProblems([ticket(1), ticket(2, [1]), ticket(3, [1, 2])]),
+    ).toEqual([])
+  })
+
+  it('refuses a repeated position, a missing dependency and a cycle', () => {
+    expect(queueProblems([ticket(1), ticket(1)])).toEqual([
+      'Position 1 is used more than once.',
+    ])
+    expect(queueProblems([ticket(1, [4])])).toEqual([
+      'Position 1 depends on position 4, which is not in the queue.',
+    ])
+    expect(queueProblems([ticket(1, [2]), ticket(2, [1])])).toEqual([
+      'Position 1 depends on position 2, which does not come before it.',
+    ])
   })
 })

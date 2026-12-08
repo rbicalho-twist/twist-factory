@@ -12,11 +12,8 @@ export const LABEL = {
   implementSpec: 'agent:implement-spec',
   inProgress: 'agent:in-progress',
   blocked: 'agent:blocked',
-  queued: 'agent:queued',
   needsAHuman: 'needs-a-human',
 } as const
-
-export const specLabel = (spec: number): string => `spec:${spec}`
 
 type LabelSpec = {
   readonly name: string
@@ -56,11 +53,6 @@ const LABELS: readonly LabelSpec[] = [
     description: 'An agent run failed here. Its comment says how to retry',
   },
   {
-    name: LABEL.queued,
-    color: 'FEF2C0',
-    description: 'Waiting for the implement-spec chain',
-  },
-  {
     name: LABEL.needsAHuman,
     color: 'D93F0B',
     description: 'The factory stopped here',
@@ -79,13 +71,6 @@ export const createLabel = async (gh: Gh, label: LabelSpec): Promise<void> => {
     '--force',
   ])
 }
-
-export const createSpecLabel = (gh: Gh, spec: number): Promise<void> =>
-  createLabel(gh, {
-    name: specLabel(spec),
-    color: 'BFD4F2',
-    description: `A ticket in the queue for spec #${spec}`,
-  })
 
 /** Creates whichever of the factory's labels the repo does not have yet. */
 export const ensureLabels = async (gh: Gh): Promise<string[]> => {

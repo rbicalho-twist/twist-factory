@@ -1,6 +1,7 @@
+import type { AgentScript } from '../agent'
 import { attempt, errorText } from '../gh'
 import { formatIssueId, retryHint } from '../store/issues'
-import type { IssueRecord } from '../store/types'
+import type { IssueRecord, ItemRef } from '../store/types'
 import { renderLocalTicket, ticketFooter } from '../ticket'
 import {
   cleanUpWorktree,
@@ -21,14 +22,35 @@ import {
 } from './context'
 import { checkCommitted, handToReviewer, openDraftPr, pushBranch } from './ship'
 
-// A `ready` issue in the store: claim it, build it on a new branch, open a
-// draft PR and hand that to the reviewer. The claim is a compare-and-set
-// from `ready` to `in-progress`, so an issue the operator moved first is
-// skipped. Once the PR opens the issue is `in-review`; a job that fails
-// before then leaves it `blocked`, with an `error` entry saying why.
-// Setting it back to `ready` on the dashboard is how you retry.
+// A `ready` issue in the store, or a spec's `queued` child: claim it, build
+// it on a new branch, open a draft PR and hand that to the reviewer. The
+// claim is a compare-and-set to `in-progress`, so an issue the operator
+// moved first is skipped. Once the PR opens the issue is `in-review`; a job
+// that fails before then leaves it `blocked`, with an `error` entry saying
+// why. Setting it back to `ready` (or `queued`) on the dashboard is how you
+// retry.
 
 export const IMPLEMENT_TIMEOUT_MINUTES = 45
+
+/** What sets one kind of build apart: a one-off issue, or a spec's child. */
+export type BuildPlan = {
+  readonly kind: 'implement' | 'spec'
+  /** The status the issue is claimed from. */
+  readonly from: 'ready' | 'queued'
+  /** Everything the job works, the issue included. */
+  readonly items: readonly ItemRef[]
+  /** Names the job's run dir and, with a stamp, its branch. */
+  readonly name: string
+  /** The branch, before its stamp. */
+  readonly branch: string
+  readonly timeoutMinutes: number
+  readonly script: AgentScript
+  readonly fallbackBody: string
+  /** Run files the agent reads beside ticket.md. */
+  readonly files?: Readonly<Record<string, string>>
+  /** The spec, for a spec child: the PR footer names it. */
+  readonly spec?: number
+}
 
 type Build = {
   readonly issue: IssueRecord
@@ -46,7 +68,12 @@ export const prNumberOf = (url: string): number => {
   return Number(match[1])
 }
 
-const build = async (deps: Deps, ws: Workspace, job: Build): Promise<void> => {
+const build = async (
+  deps: Deps,
+  ws: Workspace,
+  plan: BuildPlan,
+  job: Build,
+): Promise<void> => {
   const { issue } = job
   const prepared = await prepareDefaultBranch(deps, ws)
   writeRunFile(
@@ -54,8 +81,11 @@ const build = async (deps: Deps, ws: Workspace, job: Build): Promise<void> => {
     'ticket.md',
     renderLocalTicket(issue, deps.store.listActivity(issue.id)),
   )
+  for (const [name, text] of Object.entries(plan.files ?? {})) {
+    writeRunFile(ws, name, text)
+  }
   const base = await git(ws, 'rev-parse', 'HEAD')
-  await runRepoAgent(deps, ws, prepared, 'implement/implement.ts')
+  await runRepoAgent(deps, ws, prepared, plan.script)
   await checkCommitted(ws, base)
   stopIfStopping(deps)
   await pushBranch(ws, job.branch)
@@ -64,9 +94,9 @@ const build = async (deps: Deps, ws: Workspace, job: Build): Promise<void> => {
     base: prepared.clone.defaultBranch,
     title: issue.title,
     branch: job.branch,
-    fallbackBody: "Built by the factory's implementer.",
+    fallbackBody: plan.fallbackBody,
     footer: [
-      ...ticketFooter(issue),
+      ...ticketFooter(issue, { spec: plan.spec }),
       '',
       `Built unattended ${jobRef(deps, ws)}.`,
       'The reviewer has been asked to read it. It stays a draft until the verdict is posted.',
@@ -109,16 +139,17 @@ const report = (
 }
 
 /**
- * Claims local issue `id` and runs one implement job to the end.
- * `nothing-to-do` when the issue was no longer `ready` to claim.
+ * Claims local issue `id` from `plan.from` and builds it to a draft PR.
+ * `nothing-to-do` when the issue was no longer there to claim.
  */
-export const implementIssue = async (
+export const buildIssue = async (
   deps: Deps,
   id: number,
+  plan: BuildPlan,
 ): Promise<JobResult> => {
   const name = formatIssueId(id)
   const read = deps.store.getIssue(id)
-  if (!read || !deps.store.setIssueStatus(id, 'ready', 'in-progress')) {
+  if (!read || !deps.store.setIssueStatus(id, plan.from, 'in-progress')) {
     return 'nothing-to-do'
   }
   // As claimed: edits are refused from here on, so this is what gets built.
@@ -127,10 +158,10 @@ export const implementIssue = async (
   try {
     ws = createWorkspace(deps.settings, deps.store, {
       repo: deps.repo.repo,
-      kind: 'implement',
-      items: [{ issue: id }],
-      name: `implement-loc-${id}`,
-      timeoutMinutes: IMPLEMENT_TIMEOUT_MINUTES,
+      kind: plan.kind,
+      items: plan.items,
+      name: plan.name,
+      timeoutMinutes: plan.timeoutMinutes,
     })
   } catch (error) {
     // No job, so no log: the issue must not wait in progress for a restart.
@@ -144,15 +175,12 @@ export const implementIssue = async (
     throw error
   }
   ws.log.line(
-    `Starting: implement ${name} in ${deps.repo.repo} as job ${ws.id}`,
+    `Starting: ${plan.kind} ${name} in ${deps.repo.repo} as job ${ws.id}`,
   )
-  const job: Build = {
-    issue,
-    branch: `agent/loc-${id}-${ws.stamp}`,
-  }
+  const job: Build = { issue, branch: `${plan.branch}-${ws.stamp}` }
   let ended: { status: 'succeeded' | 'blocked' | 'failed'; outcome: string }
   try {
-    await build(deps, ws, job)
+    await build(deps, ws, plan, job)
     job.succeeded = true
     ended = { status: 'succeeded', outcome: `Opened ${job.prUrl}` }
   } catch (error) {
@@ -174,3 +202,19 @@ export const implementIssue = async (
   ws.finish(ended.status, ended.outcome)
   return job.succeeded === true ? 'succeeded' : 'failed'
 }
+
+/**
+ * Claims local issue `id` and runs one implement job to the end.
+ * `nothing-to-do` when the issue was no longer `ready` to claim.
+ */
+export const implementIssue = (deps: Deps, id: number): Promise<JobResult> =>
+  buildIssue(deps, id, {
+    kind: 'implement',
+    from: 'ready',
+    items: [{ issue: id }],
+    name: `implement-loc-${id}`,
+    branch: `agent/loc-${id}`,
+    timeoutMinutes: IMPLEMENT_TIMEOUT_MINUTES,
+    script: 'implement/implement.ts',
+    fallbackBody: "Built by the factory's implementer.",
+  })

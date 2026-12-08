@@ -36,7 +36,7 @@ npm run factory                                   # watch every active repo unti
 npm run factory -- run <owner/name> review <pr>   # run one job now, then exit
 npm run factory -- run <owner/name> implement <LOC-n>   # a ready local issue, LOC-42 or 42
 npm run factory -- run <owner/name> explore
-npm run factory -- run <owner/name> spec [<issue>]
+npm run factory -- run <owner/name> spec [<LOC-n>]   # one step on a local spec, or the first with work
 npm run factory -- repo add <owner/name> [options]
 npm run factory -- repo set <owner/name> [options]
 npm run factory -- repo remove|pause|resume <owner/name>
@@ -107,7 +107,6 @@ a repo can.
 | Label on                       | Job                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR was opened for, found in the store by PR number (none for a PR the factory did not open). Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
-| `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                                                                                                              |
 
 Implement work is not a label: it is every `ready` issue in the factory's
 store, filed from the dashboard and shown as `LOC-<id>`. The implement job
@@ -120,6 +119,22 @@ it to `blocked`, with an `error` activity entry giving the job id, the
 reason, the log tail and how to retry: set the issue back to `ready` on the
 dashboard. Issues a dead daemon left `in-progress` are moved to `blocked`
 the same way at startup.
+
+Spec work is a `spec` issue in the store. Each turn moves the repo's first
+spec with work on by one step. A spec with no children is decomposed: the
+job claims it (`spec` to `in-progress`, so its description holds still),
+the agent cuts it into an ordered queue, and the factory files each ticket
+as a `queued` child with a `position` and the positions it depends on, then
+sets the spec back to `spec`. Otherwise the job builds the frontier child,
+the lowest-position `queued` one whose dependencies are all `in-review` or
+`done`, exactly as implement builds a ready issue but on
+`agent/spec-loc-<spec>-loc-<ticket>-<stamp>`, with a PR footer naming the
+ticket and its spec. Once every child is `done` the spec moves to `done`;
+while every child is at least in review there is nothing to do. A failed
+decompose moves the spec to `blocked`, and a failed child build moves the
+child to `blocked`, each with an `error` entry. The queue skips `blocked`,
+`needs-human` and `hold` children: set one back to `queued` to put it back
+in line, or the spec back to `spec` to decompose it again.
 
 Explore work is not a label either: it is every `explore` issue in a repo,
 explored as one batch. The job claims each (`explore` to `in-progress`),
@@ -147,9 +162,7 @@ A job takes the trigger label off and puts `agent:in-progress` on. It ends by
 putting on the next label, or `agent:blocked` with a comment saying what went
 wrong: the job id, how to retry, and the tail of its log.
 
-**To retry, put the trigger label back.** No factory access needed. A spec
-ticket or a spec that failed stays open with `agent:blocked`, and the queue
-skips it; take that label off to put it back.
+**To retry, put the trigger label back.** No factory access needed.
 
 Factory status comments carry a hidden `<!-- factory:status -->` marker, so
 no later agent reads them as part of a ticket. Comments reach an agent only
@@ -169,8 +182,9 @@ payload like `factory run` takes:
 { "kind": "spec", "issue": 56 }
 ```
 
-An implement payload's `issue` is a local id: `34` is `LOC-34`, which must
-be `ready` in that repo.
+An implement or spec payload's `issue` is a local id: `34` is `LOC-34`,
+which must be `ready` (for implement) or `spec` (for spec) in that repo. A
+spec payload without one works the repo's first spec with work.
 
 The daemon reads pending commands on its next tick and runs them ahead of
 any label-driven work, oldest first. A command waits while the same item (or

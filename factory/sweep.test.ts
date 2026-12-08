@@ -197,8 +197,8 @@ describe('sweepStaleIssues', () => {
     )
   })
 
-  it('names no spec job as the holder: its items are still GitHub issues', () => {
-    const held = inProgress('Held')
+  it('names a decomposing spec job as the holder, and tells the spec to go back to spec', () => {
+    const held = inProgress('Spec')
     store.startJob({
       id: 'spec-1',
       repo: 'acme/web',
@@ -206,9 +206,11 @@ describe('sweepStaleIssues', () => {
       items: [{ issue: held.id }],
     })
     sweepStaleIssues(store, store.abandonRunningJobs('Stopped.'))
-    expect(store.listActivity(held.id)).toMatchObject([
-      { kind: 'error', jobId: null },
-    ])
+    const [entry] = store.listActivity(held.id)
+    expect(entry).toMatchObject({ kind: 'error', jobId: 'spec-1' })
+    expect(entry.body).toContain(
+      'Set it back to `spec` on the dashboard to retry.',
+    )
   })
 
   it('tells a spec child to go back to queued', () => {
@@ -221,7 +223,17 @@ describe('sweepStaleIssues', () => {
       { title: 'Child', description: '', position: 1, dependsOn: [] },
     ])
     store.setIssueStatus(child.id, 'queued', 'in-progress')
-    sweepStaleIssues(store, [])
+    store.startJob({
+      id: 'spec-2',
+      repo: 'acme/web',
+      kind: 'spec',
+      items: [{ issue: spec.id }, { issue: child.id }],
+    })
+    sweepStaleIssues(store, store.abandonRunningJobs('Stopped.'))
+    expect(store.getIssue(spec.id)?.status).toBe('ready')
+    expect(store.listActivity(child.id)).toMatchObject([
+      { kind: 'error', jobId: 'spec-2' },
+    ])
     expect(store.listActivity(child.id)[0].body).toContain(
       'Set it back to `queued` on the dashboard to retry.',
     )

@@ -257,48 +257,18 @@ describe('pickJob', () => {
       })
     })
 
-    it("lists a repo's specs oldest first, leaving out blocked and in-progress ones", () => {
+    it("lists a repo's specs oldest first", () => {
       const { job } = pickJob({
         repos,
         snapshot: snapshot({
-          'acme/a': {
-            spec: [
-              item(30),
-              item(10, 'agent:blocked'),
-              item(20),
-              item(15, 'agent:in-progress'),
-            ],
-          },
+          'acme/a': { spec: [item(30), item(10), item(20)] },
         }),
       })
       expect(job).toEqual({
         kind: 'spec',
         repo: 'acme/a',
-        items: [{ issue: 20 }, { issue: 30 }],
+        items: [{ issue: 10 }, { issue: 20 }, { issue: 30 }],
       })
-    })
-
-    it('passes over a repo whose only spec is parked as blocked', () => {
-      const { job } = pickJob({
-        repos,
-        snapshot: snapshot({
-          'acme/a': { spec: [item(10, 'agent:blocked')] },
-          'acme/b': { spec: [item(4)] },
-        }),
-      })
-      expect(job).toEqual({
-        kind: 'spec',
-        repo: 'acme/b',
-        items: [{ issue: 4 }],
-      })
-      expect(
-        pickJob({
-          repos,
-          snapshot: snapshot({
-            'acme/a': { spec: [item(10, 'agent:blocked')] },
-          }),
-        }).job,
-      ).toBeNull()
     })
 
     it('takes turns between repos at the explore and spec levels too', () => {

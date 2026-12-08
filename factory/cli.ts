@@ -1,6 +1,5 @@
 import * as fs from 'node:fs'
 
-import { specProblem } from './commands'
 import {
   ensureRepoLabels,
   note,
@@ -9,12 +8,11 @@ import {
   watch,
   type DaemonDeps,
 } from './daemon'
-import { errorText, ghText } from './gh'
-import { LABEL } from './labels'
+import { errorText } from './gh'
 import { acquireLock } from './lock'
 import { checkMachine, checkWriteAccess, refreshRepoAccess } from './preflight'
 import { repoCommand, UsageError } from './registry'
-import { batchNumbers, issueRefs, type Job } from './select'
+import type { Job } from './select'
 import { serviceCommand } from './service'
 import { loadSettings } from './settings'
 import { killAll, say, setFactoryLog } from './shell'
@@ -22,6 +20,7 @@ import {
   implementProblem,
   openStore,
   parseIssueId,
+  specProblem,
   type Store,
 } from './store/store'
 import { pruneOldWorktrees } from './workspace'
@@ -32,7 +31,7 @@ import { pruneOldWorktrees } from './workspace'
 //   npm run factory -- run <owner/name> review <pr>
 //   npm run factory -- run <owner/name> implement <LOC-n|n>
 //   npm run factory -- run <owner/name> explore
-//   npm run factory -- run <owner/name> spec [<issue>]
+//   npm run factory -- run <owner/name> spec [<LOC-n|n>]
 //   npm run factory -- repo add|remove|list|pause|resume|set …
 //   npm run factory -- service install|uninstall|status
 
@@ -42,8 +41,8 @@ const USAGE = `Usage:
   factory run <owner/name> review <pr>         run one job now, then exit
   factory run <owner/name> implement <LOC-n>   build a ready local issue (LOC-42 or 42)
   factory run <owner/name> explore             explore every local issue set to explore
-  factory run <owner/name> spec [<issue>]      move one spec on by a step (by default the
-                                               first agent:implement-spec issue with work)
+  factory run <owner/name> spec [<LOC-n>]      move one spec on by a step (by default the
+                                               first local spec with work)
   factory repo …                               manage the registry (factory repo --help)
   factory service install|uninstall|status     run the daemon in the background with launchd`
 
@@ -137,56 +136,12 @@ const parseJob = (args: string[]): Job => {
     return {
       kind,
       repo,
-      items: raw === undefined ? [] : [{ issue: positiveNumber(raw) }],
+      // With no spec given, the job lists the repo's specs itself.
+      items:
+        raw === undefined ? [] : [{ issue: parseIssueId(raw) ?? fail(USAGE) }],
     }
   }
   return fail(USAGE)
-}
-
-/** Refuses a spec the daemon would not pick: decomposing any other issue would write tickets for it. */
-const checkSpec = async (repo: string, spec: number): Promise<void> => {
-  const { state, labels } = JSON.parse(
-    await ghText(['issue', 'view', String(spec), '--json', 'state,labels'], {
-      repo,
-    }),
-  ) as { state: string; labels: { name: string }[] }
-  const names = labels.map(({ name }) => name)
-  const problem = specProblem(
-    repo,
-    spec,
-    state === 'OPEN' && names.includes(LABEL.implementSpec)
-      ? { number: spec, labels: names }
-      : undefined,
-  )
-  if (problem !== null) fail(problem)
-}
-
-/** The repo's specs a spec job would survey, as the daemon would pick them. */
-const openSpecs = async (repo: string): Promise<number[]> => {
-  const listed = JSON.parse(
-    await ghText(
-      [
-        'issue',
-        'list',
-        '--state',
-        'open',
-        '--label',
-        LABEL.implementSpec,
-        '--limit',
-        '1000',
-        '--json',
-        'number,labels',
-      ],
-      { repo },
-    ),
-  ) as { number: number; labels: { name: string }[] }[]
-  return batchNumbers(
-    'spec',
-    listed.map(({ number, labels }) => ({
-      number,
-      labels: labels.map(({ name }) => name),
-    })),
-  )
 }
 
 const runCommand = async (store: Store, args: string[]): Promise<void> => {
@@ -211,17 +166,14 @@ const runCommand = async (store: Store, args: string[]): Promise<void> => {
     if (problem !== null) fail(problem)
   }
   if (job.kind === 'spec' && job.items.length > 0) {
-    await checkSpec(repo.repo, job.items[0].issue)
+    const { issue } = job.items[0]
+    const problem = specProblem(repo.repo, issue, store.getIssue(issue))
+    if (problem !== null) fail(problem)
   }
-  const resolved: Job =
-    job.kind === 'spec' && job.items.length === 0
-      ? {
-          ...job,
-          repo: repo.repo,
-          items: issueRefs(await openSpecs(repo.repo)),
-        }
-      : { ...job, repo: repo.repo }
-  const result = await runJob(daemonDeps(store), repo, resolved)
+  const result = await runJob(daemonDeps(store), repo, {
+    ...job,
+    repo: repo.repo,
+  })
   if (result === 'nothing-to-do') say('Nothing to do.')
   process.exitCode = result === 'failed' ? 1 : 0
 }

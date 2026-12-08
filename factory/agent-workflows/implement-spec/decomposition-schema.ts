@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
 // The decompose run's answer: one spec turned into an ordered queue of
-// tickets. The factory creates one issue per entry, labelled `spec:<n>`, and
-// then builds them one frontier ticket at a time.
+// tickets. The factory files one child issue per entry under the spec in its
+// store, and then builds them one frontier ticket at a time.
 export const specDecompositionSchema = z
   .strictObject({
     tickets: z
@@ -13,7 +13,7 @@ export const specDecompositionSchema = z
             .int()
             .min(1)
             .describe(
-              'Build order, starting at 1. The factory always takes the lowest open position whose dependencies are closed.',
+              'Build order, starting at 1. The factory always takes the lowest queued position whose dependencies are in review or done.',
             ),
           title: z
             .string()
@@ -34,7 +34,7 @@ export const specDecompositionSchema = z
           depends_on: z
             .array(z.number().int().min(1))
             .describe(
-              'Positions that must be finished first. Empty means it can be built the moment the queue opens.',
+              'Earlier positions that must be in review or done first. Empty means it can be built the moment the queue opens.',
             ),
         }),
       )

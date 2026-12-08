@@ -46,12 +46,12 @@ export const attempt = async (
   }
 }
 
-/** The screenshots in a dir whose names start with `prefix`, as `--attach` flags. */
-export const attachFlags = (dir: string, prefix = ''): string[] => {
+/** The screenshots in a dir, as `--attach` flags. */
+export const attachFlags = (dir: string): string[] => {
   if (!fs.existsSync(dir)) return []
   return fs
     .readdirSync(dir)
-    .filter((name) => name.endsWith('.png') && name.startsWith(prefix))
+    .filter((name) => name.endsWith('.png'))
     .sort()
     .flatMap((name) => ['--attach', path.join(dir, name)])
 }

@@ -111,6 +111,17 @@ describe('ticketFooter', () => {
     ])
   })
 
+  it('names the spec as well, for a spec child', () => {
+    const footer = ticketFooter(
+      { id: 12, title: 'Add the model', description: 'Body' },
+      { spec: 10 },
+    )
+    expect(footer[0]).toBe('Factory ticket LOC-12, part of spec LOC-10.')
+    expect(footer).toContain(
+      '<details><summary>LOC-12: Add the model</summary>',
+    )
+  })
+
   it('closes no issue', () => {
     const footer = ticketFooter({ id: 7, title: 'T', description: 'B' })
     expect(footer.join('\n')).not.toMatch(/\b(?:closes|fixes|resolves) #\d/iu)

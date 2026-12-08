@@ -55,12 +55,19 @@ afterEach(() => {
 const enqueue = (name: string, payload: RunJobPayload | unknown) =>
   store.enqueueCommand({ kind: 'run-job', repo: name, payload })
 
-const triage = (found: Snapshot = snapshot({})) =>
-  triageCommands(store.pendingCommands(), repos, found, store.getIssue)
+const triage = () =>
+  triageCommands(store.pendingCommands(), repos, store.getIssue)
 
 /** A `ready` issue in the store. Returns its id. */
 const fileIssue = (name: string, title = 'Fix it'): number =>
   store.createIssue({ repo: name, title, description: '' }).id
+
+/** A `spec` issue in the store. Returns its id. */
+const fileSpec = (name: string): number => {
+  const id = fileIssue(name, 'Build the thing')
+  store.setIssueStatus(id, 'ready', 'spec')
+  return id
+}
 
 describe('triageCommands', () => {
   it('turns queued run-job commands into jobs for the repo as registered, oldest first', () => {
@@ -87,62 +94,52 @@ describe('triageCommands', () => {
     })
   })
 
-  it("surveys the repo's open specs when no spec is named, as the daemon would", () => {
+  it("leaves the spec job to list the repo's specs when no spec is named", () => {
     const command = enqueue('acme/web', { kind: 'spec' })
-    const { queued } = triage(
-      snapshot({
-        'acme/web': {
-          spec: [item(9), item(4), item(6, 'agent:blocked')],
-        },
-      }),
-    )
-    expect(queued).toEqual([
+    expect(triage().queued).toEqual([
       {
         commandId: command.id,
-        job: {
-          kind: 'spec',
-          repo: 'Acme/Web',
-          items: [{ issue: 4 }, { issue: 9 }],
-        },
+        job: { kind: 'spec', repo: 'Acme/Web', items: [] },
       },
     ])
   })
 
-  it('moves a named spec on when it is open, labelled and free', () => {
-    const command = enqueue('acme/web', { kind: 'spec', issue: 9 })
-    const { queued } = triage(
-      snapshot({ 'acme/web': { spec: [item(4), item(9)] } }),
-    )
-    expect(queued).toEqual([
+  it('moves a named local spec on when it is `spec` in that repo', () => {
+    const spec = fileSpec('acme/web')
+    const command = enqueue('acme/web', { kind: 'spec', issue: spec })
+    expect(triage().queued).toEqual([
       {
         commandId: command.id,
-        job: { kind: 'spec', repo: 'Acme/Web', items: [{ issue: 9 }] },
+        job: { kind: 'spec', repo: 'Acme/Web', items: [{ issue: spec }] },
       },
     ])
   })
 
-  it('rejects a named spec the daemon would not pick, with the reason', () => {
-    const missing = enqueue('acme/web', { kind: 'spec', issue: 2 })
-    const blocked = enqueue('acme/web', { kind: 'spec', issue: 6 })
-    const { queued, rejected } = triage(
-      snapshot({
-        'acme/web': {
-          spec: [item(6, 'agent:blocked')],
-        },
-      }),
-    )
+  it('rejects a named spec the daemon would not work, with the reason', () => {
+    const elsewhere = fileSpec('acme/api')
+    const ready = fileIssue('acme/web')
+    const parked = fileSpec('acme/web')
+    const decomposing = fileSpec('acme/web')
+    store.setIssueStatus(parked, 'spec', 'blocked')
+    store.setIssueStatus(decomposing, 'spec', 'in-progress')
+    const commands = [
+      enqueue('acme/web', { kind: 'spec', issue: 99 }),
+      enqueue('acme/web', { kind: 'spec', issue: elsewhere }),
+      enqueue('acme/web', { kind: 'spec', issue: ready }),
+      enqueue('acme/web', { kind: 'spec', issue: parked }),
+      enqueue('acme/web', { kind: 'spec', issue: decomposing }),
+    ]
+    const { queued, rejected } = triage()
     expect(queued).toEqual([])
-    expect(rejected).toEqual([
-      {
-        commandId: missing.id,
-        reason: 'Acme/Web#2 is not an open `agent:implement-spec` issue.',
-      },
-      {
-        commandId: blocked.id,
-        reason:
-          'Acme/Web#6 is parked with `agent:blocked`. Close any tickets it wrote, then take the label off to retry.',
-      },
-    ])
+    expect(rejected).toEqual(
+      [
+        'LOC-99 does not exist.',
+        `LOC-${elsewhere} is in acme/api, not Acme/Web.`,
+        `LOC-${ready} is \`ready\`, not \`spec\`. Set it to \`spec\` on the dashboard to work it as a spec.`,
+        `LOC-${parked} is \`blocked\`, not \`spec\`. Set it to \`spec\` on the dashboard to work it as a spec.`,
+        `LOC-${decomposing} is already in progress.`,
+      ].map((reason, index) => ({ commandId: commands[index].id, reason })),
+    )
   })
 
   it('rejects an implement command for a local issue the daemon would not build, with the reason', () => {
@@ -212,7 +209,7 @@ describe('pickJob with queued commands', () => {
 
   it('runs a queued command ahead of label-driven work, whatever its priority', () => {
     const command = enqueue('acme/api', { kind: 'explore' })
-    const { queued } = triage(labelled)
+    const { queued } = triage()
     expect(
       pickJob({ repos, snapshot: labelled, queued, cursor: 'acme/api' }),
     ).toEqual({
@@ -228,7 +225,7 @@ describe('pickJob with queued commands', () => {
       issue: fileIssue('acme/web'),
     })
     enqueue('acme/api', { kind: 'review', pr: 6 })
-    const { queued } = triage(labelled)
+    const { queued } = triage()
     expect(pickJob({ repos, snapshot: labelled, queued }).commandId).toBe(
       first.id,
     )
@@ -236,7 +233,7 @@ describe('pickJob with queued commands', () => {
 
   it('leaves a command queued while its item is busy, and falls back to labels', () => {
     enqueue('acme/web', { kind: 'review', pr: 1 })
-    const { queued } = triage(labelled)
+    const { queued } = triage()
     const busy = [
       { kind: 'review', repo: 'acme/web', item: { pr: 1 } } as const,
     ]
@@ -257,14 +254,13 @@ describe('pickJob with queued commands', () => {
     ).toBeNull()
   })
 
-  it('holds a command for a spec while that spec is being worked, then runs it', () => {
-    const command = enqueue('acme/web', { kind: 'spec', issue: 8 })
-    const { queued, rejected } = triage(
-      snapshot({ 'acme/web': { spec: [item(8, 'agent:in-progress')] } }),
-    )
+  it('holds a command for a spec while that repo is working a spec, then runs it', () => {
+    const spec = fileSpec('acme/web')
+    const command = enqueue('acme/web', { kind: 'spec', issue: spec })
+    const { queued, rejected } = triage()
     expect(rejected).toEqual([])
     const busy = [
-      { kind: 'spec', repo: 'Acme/Web', items: [{ issue: 8 }] } as const,
+      { kind: 'spec', repo: 'Acme/Web', items: [{ issue: spec }] } as const,
     ]
     expect(
       pickJob({ repos, snapshot: snapshot({}), queued, busy }).job,

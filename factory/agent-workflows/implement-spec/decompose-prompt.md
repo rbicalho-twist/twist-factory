@@ -19,7 +19,8 @@ Cut the spec into tickets on these lines:
   has them. If the spec introduces an idea the repo has no word for, the
   first ticket names it.
 - **Order by dependency, not by layer.** Make the `depends_on` entries honest:
-  a ticket is built only once every position it depends on is closed.
+  a ticket is built only once every position it depends on has a pull request
+  open or merged.
 - **Every ticket is checkable.** Its `## Done when` lists what a reviewer can
   confirm from the diff, including that `{{TEST_COMMAND}}` and
   `{{BUILD_COMMAND}}` pass.
@@ -30,7 +31,7 @@ When a ticket changes something in the UI, save a screenshot of it as it is
 now, as {{RUN_DIR}}/evidence/<position>-<name>.png, e.g.
 {{RUN_DIR}}/evidence/3-settings.png. Reference it in that ticket's body by its
 absolute path, e.g. `![now]({{RUN_DIR}}/evidence/3-settings.png)`. The
-factory uploads each ticket's screenshots with it.
+screenshots stay where you saved them, so the implementer can open them.
 
 How to run the app and take them is in {{AGENT_BROWSER_GUIDE}}. Read it before
 you start the app. Start the dev server with `{{DEV_SERVER_COMMAND}}`; the app

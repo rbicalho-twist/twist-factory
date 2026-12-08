@@ -529,6 +529,18 @@ describe('issues', () => {
     ).not.toContain(explored.id)
   })
 
+  it('lists the specs waiting for the spec job, but not their children', () => {
+    const spec = fileIssue('Spec')
+    fileIssue('Build me')
+    store.setIssueStatus(spec.id, 'ready', 'spec')
+    store.createSpecChildren(spec.id, [
+      { title: 'Child', description: '', position: 1, dependsOn: [] },
+    ])
+    expect(store.listWaitingIssues('spec').map(({ id }) => id)).toEqual([
+      spec.id,
+    ])
+  })
+
   it("lists a repo's open issues, oldest first, leaving out the finished ones", () => {
     store.addRepo({ repo: 'acme/api' })
     const open = fileIssue('Open')

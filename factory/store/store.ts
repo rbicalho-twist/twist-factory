@@ -198,6 +198,7 @@ export type NewIssue = {
 const CLAIM_FROM = {
   implement: 'ready',
   explore: 'explore',
+  spec: 'spec',
 } as const satisfies Partial<Record<JobKind, IssueStatus>>
 
 export type ClaimKind = keyof typeof CLAIM_FROM

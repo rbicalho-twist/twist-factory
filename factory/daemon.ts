@@ -32,8 +32,9 @@ import type { EventLevel, RepoRecord, Store } from './store/store'
 import { sweepStale, sweepStaleIssues } from './sweep'
 import { pruneOldWorktrees } from './workspace'
 
-// The daemon: poll the labels across every active repo, and the store for
-// `ready` and `explore` issues, run what they ask for, poll again. Each
+// The daemon: poll the review label across every active repo, and the
+// store for `ready`, `explore` and `spec` issues, run what they ask for,
+// poll again. Each
 // tick also checks the PRs of `in-review` issues, and moves those merged or
 // closed. It runs up to `concurrency` jobs at once (one by default); every
 // job has its own worktree, port, run dir and process group, so more than
@@ -73,12 +74,7 @@ export const describeJob = (job: Job): string => {
     return `${job.kind} ${job.repo} ${formatIssueId(job.item.issue)}`
   }
   if (!isBatchJob(job)) return `${job.kind} ${job.repo}#${itemNumber(job.item)}`
-  // A spec job's items are still GitHub issues; an explore batch's are local.
-  const items = job.items.map((item) =>
-    job.kind === 'explore'
-      ? formatIssueId(itemNumber(item))
-      : `#${itemNumber(item)}`,
-  )
+  const items = job.items.map((item) => formatIssueId(itemNumber(item)))
   return `${job.kind} ${job.repo} [${items.join(', ')}]`
 }
 
@@ -339,7 +335,6 @@ export const watch = async (
     const triage = triageCommands(
       store.pendingCommands(),
       repos,
-      taken.snapshot,
       store.getIssue,
     )
     for (const { commandId, reason } of triage.rejected) {
@@ -357,6 +352,7 @@ export const watch = async (
         snapshot: addStoreIssues(taken.snapshot, {
           implement: store.listWaitingIssues('implement'),
           explore: store.listWaitingIssues('explore'),
+          spec: store.listWaitingIssues('spec'),
         }),
         cursor,
         busy: [...running.values()].map(({ job }) => job),
@@ -376,9 +372,9 @@ export const watch = async (
           )
         continue
       }
-      if (job.kind === 'implement' || job.kind === 'explore') {
+      if (job.kind !== 'review') {
         // The store is never stale: the next pick reads it again. An
-        // explore job claims whatever is still waiting when it starts.
+        // explore or spec job claims whatever is still waiting when it starts.
         if (job.kind === 'implement' && !isIssueStillReady(store.getIssue, job))
           continue
         cursor = next
