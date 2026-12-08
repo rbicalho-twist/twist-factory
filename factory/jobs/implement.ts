@@ -1,22 +1,19 @@
-import { freePort, runAgent } from '../agent'
 import { attempt } from '../gh'
 import { LABEL } from '../labels'
-import { promptArgs } from '../repo-config'
 import { renderTicket, STATUS_MARKER, type Issue } from '../ticket'
 import {
   cleanUpWorktree,
   createWorkspace,
   git,
-  prepareWorktree,
   writeRunFile,
   type Workspace,
 } from '../workspace'
 import {
-  agentBrowserGuide,
   jobRef,
   logTail,
   noteFailure,
-  prepareRepo,
+  prepareDefaultBranch,
+  runRepoAgent,
   stopIfStopping,
   type Deps,
 } from './context'
@@ -36,9 +33,7 @@ type Build = {
 }
 
 const build = async (deps: Deps, ws: Workspace, job: Build): Promise<void> => {
-  const { clone, config } = await prepareRepo(deps, ws)
-  stopIfStopping(deps)
-  await prepareWorktree(ws, clone, config, `origin/${clone.defaultBranch}`)
+  const prepared = await prepareDefaultBranch(deps, ws)
   const ticket = await deps.gh.json<Issue>([
     'issue',
     'view',
@@ -49,24 +44,13 @@ const build = async (deps: Deps, ws: Workspace, job: Build): Promise<void> => {
   stopIfStopping(deps)
   writeRunFile(ws, 'ticket.md', renderTicket(ticket))
   const base = await git(ws, 'rev-parse', 'HEAD')
-  const port = await freePort()
-  await runAgent(deps.settings, ws, {
-    script: 'implement/implement.ts',
-    port,
-    model: config.model,
-    excludeFile: clone.excludeFile,
-    promptArgs: promptArgs(config, {
-      port,
-      agentBrowserGuide: agentBrowserGuide(deps.settings),
-    }),
-  })
-  stopIfStopping(deps)
+  await runRepoAgent(deps, ws, prepared, 'implement/implement.ts')
   await checkCommitted(ws, base)
   stopIfStopping(deps)
   await pushBranch(ws, job.branch)
   stopIfStopping(deps)
   job.prUrl = await openDraftPr(deps, ws, {
-    base: clone.defaultBranch,
+    base: prepared.clone.defaultBranch,
     title: ticket.title,
     branch: job.branch,
     fallbackBody: "Built by the factory's implementer.",

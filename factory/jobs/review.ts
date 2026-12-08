@@ -1,10 +1,8 @@
 import * as fs from 'node:fs'
 
-import { freePort, runAgent } from '../agent'
 import { fetchRefs } from '../clone'
 import { attachFlags, attempt, errorText } from '../gh'
 import { LABEL } from '../labels'
-import { promptArgs } from '../repo-config'
 import { closedIssue, renderTicket, type Issue } from '../ticket'
 import {
   cleanUpWorktree,
@@ -17,11 +15,11 @@ import {
   type Workspace,
 } from '../workspace'
 import {
-  agentBrowserGuide,
   jobRef,
   logTail,
   noteFailure,
   prepareRepo,
+  runRepoAgent,
   status,
   stopIfStopping,
   type Deps,
@@ -144,23 +142,11 @@ const runReview = async (deps: Deps, ws: Workspace, job: Review) => {
   await fetchRefs(clone, [`refs/pull/${job.pr}/head`], ws.log)
   await prepareWorktree(ws, clone, config, info.headRefOid)
   stopIfStopping(deps)
-  const port = await freePort()
-  await runAgent(deps.settings, ws, {
-    script: 'review/review.ts',
-    port,
-    model: config.model,
-    excludeFile: clone.excludeFile,
-    promptArgs: promptArgs(config, {
-      port,
-      agentBrowserGuide: agentBrowserGuide(deps.settings),
-    }),
-    extra: {
-      PR_NUMBER: String(job.pr),
-      BRANCH: info.headRefName,
-      BASE_REF: info.baseRefName,
-    },
+  await runRepoAgent(deps, ws, { clone, config }, 'review/review.ts', {
+    PR_NUMBER: String(job.pr),
+    BRANCH: info.headRefName,
+    BASE_REF: info.baseRefName,
   })
-  stopIfStopping(deps)
   await pushFixes(deps, ws, job)
 }
 

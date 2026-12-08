@@ -34,31 +34,44 @@ describe('takeSnapshot', () => {
   it('makes one search per trigger label across every repo', async () => {
     const { gh, calls } = fakeGh(() => [])
     await takeSnapshot(gh, repos)
-    expect(calls).toHaveLength(2)
-    const [prs, issues] = calls.map(({ args }) => args)
-    expect(prs.slice(0, 2)).toEqual(['search', 'prs'])
-    expect(issues.slice(0, 2)).toEqual(['search', 'issues'])
-    for (const args of [prs, issues]) {
+    expect(calls.map(({ args }) => args.slice(0, 2).join(' '))).toEqual([
+      'search prs',
+      'search issues',
+      'search issues',
+      'search issues',
+    ])
+    const labels = calls.map(({ args }) => args[args.indexOf('--label') + 1])
+    expect(labels).toEqual([
+      'agent:review',
+      'agent:implement',
+      'agent:explore',
+      'agent:implement-spec',
+    ])
+    for (const { args } of calls) {
       expect(args).toEqual(
         expect.arrayContaining(['--state', 'open', '--repo', 'acme/a']),
       )
       expect(args).toEqual(expect.arrayContaining(['--repo', 'acme/b']))
     }
-    expect(prs).toEqual(expect.arrayContaining(['--label', 'agent:review']))
-    expect(issues).toEqual(
-      expect.arrayContaining(['--label', 'agent:implement']),
-    )
   })
 
   it('groups what it finds by repo', async () => {
-    const { gh } = fakeGh(({ args }) =>
-      args[1] === 'prs'
-        ? [searchResult('acme/b', 4, 'agent:review')]
-        : [
-            searchResult('acme/a', 7, 'agent:implement'),
-            searchResult('acme/a', 2, 'agent:implement', 'agent:in-progress'),
-          ],
-    )
+    const { gh } = fakeGh(({ args }) => {
+      const label = args[args.indexOf('--label') + 1]
+      if (label === 'agent:review') {
+        return [searchResult('acme/b', 4, 'agent:review')]
+      }
+      if (label === 'agent:implement') {
+        return [
+          searchResult('acme/a', 7, 'agent:implement'),
+          searchResult('acme/a', 2, 'agent:implement', 'agent:in-progress'),
+        ]
+      }
+      if (label === 'agent:implement-spec') {
+        return [searchResult('acme/b', 1, 'agent:implement-spec')]
+      }
+      return [searchResult('acme/a', 3, 'agent:explore')]
+    })
     const { snapshot, source } = await takeSnapshot(gh, repos)
     expect(source).toBe('search')
     expect(
@@ -71,6 +84,12 @@ describe('takeSnapshot', () => {
       4,
     ])
     expect(snapshot.get('acme/b')?.implement).toEqual([])
+    expect(snapshot.get('acme/a')?.explore.map(({ number }) => number)).toEqual(
+      [3],
+    )
+    expect(snapshot.get('acme/b')?.spec.map(({ number }) => number)).toEqual([
+      1,
+    ])
   })
 
   it('makes no calls when no repo is active', async () => {
@@ -90,11 +109,20 @@ describe('takeSnapshot', () => {
     expect(source).toBe('list')
     expect(snapshot.get('acme/a')?.review).toEqual([{ number: 5, labels: [] }])
     const lists = calls.filter(({ args }) => args[1] === 'list')
-    expect(lists.map(({ args, repo }) => `${repo} ${args[0]}`)).toEqual([
-      'acme/a pr',
-      'acme/a issue',
-      'acme/b pr',
-      'acme/b issue',
+    expect(
+      lists.map(
+        ({ args, repo }) =>
+          `${repo} ${args[0]} ${args[args.indexOf('--label') + 1]}`,
+      ),
+    ).toEqual([
+      'acme/a pr agent:review',
+      'acme/a issue agent:implement',
+      'acme/a issue agent:explore',
+      'acme/a issue agent:implement-spec',
+      'acme/b pr agent:review',
+      'acme/b issue agent:implement',
+      'acme/b issue agent:explore',
+      'acme/b issue agent:implement-spec',
     ])
   })
 
@@ -140,6 +168,62 @@ describe('isStillWanted', () => {
     expect(calls[0]).toMatchObject({
       args: ['issue', 'view', '9', '--json', 'state,labels'],
       repo: 'acme/b',
+    })
+  })
+
+  describe('a batch job', () => {
+    const labelled = (...found: ReturnType<typeof listed>[]) =>
+      fakeGh(() => found)
+
+    it("lists the trigger label in the job's repo", async () => {
+      const { gh, calls } = labelled(listed(3))
+      await isStillWanted(gh, {
+        kind: 'explore',
+        repo: 'acme/b',
+        numbers: [3],
+      })
+      expect(calls[0]).toMatchObject({ repo: 'acme/b' })
+      expect(calls[0].args).toEqual(
+        expect.arrayContaining(['issue', 'list', '--label', 'agent:explore']),
+      )
+    })
+
+    it('is wanted while every item it was picked for still wants it', async () => {
+      const { gh } = labelled(listed(3), listed(5), listed(8))
+      expect(
+        await isStillWanted(gh, {
+          kind: 'explore',
+          repo: 'acme/a',
+          numbers: [3, 5],
+        }),
+      ).toBe(true)
+    })
+
+    it('is not wanted once one of its items has lost the label', async () => {
+      const { gh } = labelled(listed(3))
+      expect(
+        await isStillWanted(gh, {
+          kind: 'explore',
+          repo: 'acme/a',
+          numbers: [3, 5],
+        }),
+      ).toBe(false)
+    })
+
+    it('is not wanted once one of its specs is parked or taken', async () => {
+      const spec = { kind: 'spec', repo: 'acme/a', numbers: [1, 2] } as const
+      expect(
+        await isStillWanted(
+          labelled(listed(1), listed(2, 'agent:blocked')).gh,
+          spec,
+        ),
+      ).toBe(false)
+      expect(
+        await isStillWanted(
+          labelled(listed(1, 'agent:in-progress'), listed(2)).gh,
+          spec,
+        ),
+      ).toBe(false)
     })
   })
 })

@@ -10,17 +10,25 @@ import { STATUS_MARKER } from './ticket'
 
 export type ItemKind = 'issue' | 'pr'
 
-export const staleNotice = (kind: ItemKind): string => {
+export const staleNotice = (
+  kind: ItemKind,
+  labels: readonly string[],
+): string => {
   const lost =
     'The factory stopped while it was working on this, so that run was lost. Labelled `agent:blocked`.'
-  const retry =
-    kind === 'pr'
-      ? 'Re-add `agent:review` to retry.'
-      : 'Re-add `agent:implement` to retry.'
+  let retry =
+    'Re-add the label that started it, `agent:explore` or `agent:implement`, to retry.'
+  if (kind === 'pr') retry = 'Re-add `agent:review` to retry.'
+  else if (labels.some((label) => label.startsWith('spec:'))) {
+    retry = 'Take `agent:blocked` off to put it back in the queue.'
+  } else if (labels.includes(LABEL.implementSpec)) {
+    retry =
+      'Close any tickets it wrote, then take `agent:blocked` off to retry.'
+  }
   return `${lost} ${retry} ${STATUS_MARKER}`
 }
 
-type Listed = { number: number }
+type Listed = { number: number; labels: { name: string }[] }
 
 /** Parks the repo's in-progress items as blocked, with a comment each. Returns how many. */
 export const sweepStale = async (gh: Gh): Promise<number> => {
@@ -36,7 +44,7 @@ export const sweepStale = async (gh: Gh): Promise<number> => {
       '--limit',
       '1000',
       '--json',
-      'number',
+      'number,labels',
     ])
     for (const item of items) {
       const target = { kind, number: item.number }
@@ -44,7 +52,13 @@ export const sweepStale = async (gh: Gh): Promise<number> => {
         remove: [LABEL.inProgress],
         add: [LABEL.blocked],
       })
-      await gh.comment(target, staleNotice(kind))
+      await gh.comment(
+        target,
+        staleNotice(
+          kind,
+          item.labels.map(({ name }) => name),
+        ),
+      )
       swept += 1
     }
   }

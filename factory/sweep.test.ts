@@ -5,15 +5,29 @@ import { staleNotice, sweepStale } from './sweep'
 
 describe('staleNotice', () => {
   it('tells a PR to re-add agent:review', () => {
-    expect(staleNotice('pr')).toContain('Re-add `agent:review` to retry.')
+    expect(staleNotice('pr', [])).toContain('Re-add `agent:review` to retry.')
   })
 
-  it('tells an issue to re-add agent:implement', () => {
-    expect(staleNotice('issue')).toContain('Re-add `agent:implement` to retry.')
+  it('tells an issue to re-add the label that started it', () => {
+    expect(staleNotice('issue', [])).toContain(
+      'Re-add the label that started it, `agent:explore` or `agent:implement`, to retry.',
+    )
+  })
+
+  it('tells a spec ticket how to go back in the queue', () => {
+    expect(staleNotice('issue', ['spec:4', 'agent:in-progress'])).toContain(
+      'Take `agent:blocked` off to put it back in the queue.',
+    )
+  })
+
+  it('tells a spec to close what its decompose wrote before it retries', () => {
+    expect(staleNotice('issue', ['agent:implement-spec'])).toContain(
+      'Close any tickets it wrote, then take `agent:blocked` off to retry.',
+    )
   })
 
   it('is a status line, so no later agent reads it as part of the ticket', () => {
-    expect(staleNotice('issue')).toContain('<!-- factory:status -->')
+    expect(staleNotice('issue', [])).toContain('<!-- factory:status -->')
   })
 })
 
@@ -84,7 +98,7 @@ describe('sweepStale', () => {
       {
         kind: 'comment',
         target: { kind: 'issue', number: 3 },
-        body: staleNotice('issue'),
+        body: staleNotice('issue', ['agent:in-progress']),
       },
       {
         kind: 'labels',
@@ -94,7 +108,7 @@ describe('sweepStale', () => {
       {
         kind: 'comment',
         target: { kind: 'pr', number: 7 },
-        body: staleNotice('pr'),
+        body: staleNotice('pr', ['agent:in-progress']),
       },
     ])
   })

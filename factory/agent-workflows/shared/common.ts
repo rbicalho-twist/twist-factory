@@ -1,3 +1,6 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+
 import * as sandcastle from '@ai-hero/sandcastle'
 
 // What every factory agent script shares. The factory (factory/agent.ts)
@@ -37,4 +40,12 @@ export const claudeAgent = () => {
   return sandcastle.claudeCode(required('FACTORY_MODEL'), {
     env: token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {},
   })
+}
+
+/** Writes a script's structured output into the run dir, where the factory reads it. */
+export const writeJson = (name: string, value: unknown): void => {
+  fs.writeFileSync(
+    path.join(required('RUN_DIR'), name),
+    `${JSON.stringify(value, null, 2)}\n`,
+  )
 }

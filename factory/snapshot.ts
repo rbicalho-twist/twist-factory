@@ -1,5 +1,12 @@
 import { LABEL } from './labels'
-import type { Item, Job, RepoItems, Snapshot } from './select'
+import {
+  batchNumbers,
+  isBatchJob,
+  type Item,
+  type Job,
+  type RepoItems,
+  type Snapshot,
+} from './select'
 
 // One look at the trigger labels across every active repo. It costs one
 // `gh search` per label, however many repos are registered. GitHub's search
@@ -30,6 +37,13 @@ const SOURCES: readonly Source[] = [
     search: 'issues',
     list: 'issue',
   },
+  { kind: 'explore', label: LABEL.explore, search: 'issues', list: 'issue' },
+  {
+    kind: 'spec',
+    label: LABEL.implementSpec,
+    search: 'issues',
+    list: 'issue',
+  },
 ]
 
 const LIMIT = '1000'
@@ -48,6 +62,8 @@ const toItem = ({ number, labels }: Found): Item => ({
 const emptyItems = (): Record<keyof RepoItems, Item[]> => ({
   review: [],
   implement: [],
+  explore: [],
+  spec: [],
 })
 
 const bySearch = async (
@@ -89,24 +105,7 @@ const byListing = async (
   for (const repo of repos) {
     const items = emptyItems()
     for (const source of SOURCES) {
-      const found = JSON.parse(
-        await gh(
-          [
-            source.list,
-            'list',
-            '--state',
-            'open',
-            '--label',
-            source.label,
-            '--limit',
-            LIMIT,
-            '--json',
-            'number,labels',
-          ],
-          { repo },
-        ),
-      ) as Found[]
-      items[source.kind] = found.map(toItem)
+      items[source.kind] = await listOpen(gh, source, repo)
     }
     snapshot.set(repo.toLowerCase(), items)
   }
@@ -145,13 +144,46 @@ const SOURCE_OF = Object.fromEntries(
   SOURCES.map((source) => [source.kind, source]),
 ) as Record<keyof RepoItems, Source>
 
+const listOpen = async (
+  gh: GhRun,
+  source: Source,
+  repo: string,
+): Promise<Item[]> =>
+  (
+    JSON.parse(
+      await gh(
+        [
+          source.list,
+          'list',
+          '--state',
+          'open',
+          '--label',
+          source.label,
+          '--limit',
+          LIMIT,
+          '--json',
+          'number,labels',
+        ],
+        { repo },
+      ),
+    ) as Found[]
+  ).map(toItem)
+
 /**
- * Whether the item a job was picked for still wants it: open, with its
- * trigger label, and not taken by another job. A search result can be
- * minutes old; this asks the item itself.
+ * Whether the items a job was picked for still want it: open, with its
+ * trigger label, and not taken by another job (nor, for a spec, parked). A
+ * search result can be minutes old; this asks GitHub directly. A batch job
+ * lists its label in its repo and is wanted while every item it was picked
+ * for is still in that list.
  */
 export const isStillWanted = async (gh: GhRun, job: Job): Promise<boolean> => {
   const source = SOURCE_OF[job.kind]
+  if (isBatchJob(job)) {
+    const wanting = new Set(
+      batchNumbers(job.kind, await listOpen(gh, source, job.repo)),
+    )
+    return job.numbers.every((number) => wanting.has(number))
+  }
   const viewed = JSON.parse(
     await gh(
       [source.list, 'view', String(job.number), '--json', 'state,labels'],

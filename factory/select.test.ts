@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { pickJob, type RepoItems, type Snapshot } from './select'
+import { pickJob, type Job, type RepoItems, type Snapshot } from './select'
 import type { RepoRecord, RepoState } from './store/types'
 
 const repo = (name: string, state: RepoState = 'active'): RepoRecord => ({
@@ -19,6 +19,8 @@ const item = (number: number, ...labels: string[]) => ({ number, labels })
 const items = (partial: Partial<RepoItems>): RepoItems => ({
   review: [],
   implement: [],
+  explore: [],
+  spec: [],
   ...partial,
 })
 
@@ -75,7 +77,7 @@ describe('pickJob', () => {
     const { job } = pickJob({
       repos,
       snapshot: snapshot({ 'acme/a': { review: [item(4), item(8)] } }),
-      busy: [{ repo: 'acme/a', number: 4 }],
+      busy: [{ kind: 'review', repo: 'acme/a', number: 4 }],
     })
     expect(job).toMatchObject({ repo: 'acme/a', number: 8 })
   })
@@ -194,6 +196,128 @@ describe('pickJob', () => {
         cursor: 'acme/b',
       })
       expect(picked).toEqual({ job: null, cursor: 'acme/b' })
+    })
+  })
+
+  describe('explore and spec', () => {
+    it('explores after review and implement, and advances a spec last', () => {
+      const all = {
+        'acme/a': { spec: [item(1)] },
+        'acme/b': { explore: [item(2)] },
+        'acme/c': { implement: [item(3)], review: [item(4)] },
+      }
+      const pick = (byRepo: Record<string, Partial<RepoItems>>) =>
+        pickJob({ repos, snapshot: snapshot(byRepo) }).job?.kind
+      expect(pick(all)).toBe('review')
+      expect(pick({ ...all, 'acme/c': { implement: [item(3)] } })).toBe(
+        'implement',
+      )
+      expect(pick({ ...all, 'acme/c': {} })).toBe('explore')
+      expect(pick({ 'acme/a': { spec: [item(1)] } })).toBe('spec')
+    })
+
+    it("explores a repo's whole batch in one job, oldest first", () => {
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({
+          'acme/b': {
+            explore: [item(9), item(2), item(5, 'agent:in-progress')],
+          },
+        }),
+      })
+      expect(job).toEqual({ kind: 'explore', repo: 'acme/b', numbers: [2, 9] })
+    })
+
+    it("lists a repo's specs oldest first, leaving out blocked and in-progress ones", () => {
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({
+          'acme/a': {
+            spec: [
+              item(30),
+              item(10, 'agent:blocked'),
+              item(20),
+              item(15, 'agent:in-progress'),
+            ],
+          },
+        }),
+      })
+      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [20, 30] })
+    })
+
+    it('passes over a repo whose only spec is parked as blocked', () => {
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({
+          'acme/a': { spec: [item(10, 'agent:blocked')] },
+          'acme/b': { spec: [item(4)] },
+        }),
+      })
+      expect(job).toEqual({ kind: 'spec', repo: 'acme/b', numbers: [4] })
+      expect(
+        pickJob({
+          repos,
+          snapshot: snapshot({
+            'acme/a': { spec: [item(10, 'agent:blocked')] },
+          }),
+        }).job,
+      ).toBeNull()
+    })
+
+    it('takes turns between repos at the explore and spec levels too', () => {
+      const exploring = snapshot({
+        'acme/a': { explore: [item(1)] },
+        'acme/b': { explore: [item(1)] },
+      })
+      expect(
+        pickJob({ repos, snapshot: exploring, cursor: 'acme/a' }).job,
+      ).toMatchObject({ kind: 'explore', repo: 'acme/b' })
+      const specs = snapshot({
+        'acme/a': { spec: [item(1)] },
+        'acme/c': { spec: [item(1)] },
+      })
+      expect(
+        pickJob({ repos, snapshot: specs, cursor: 'acme/a' }).job,
+      ).toMatchObject({ kind: 'spec', repo: 'acme/c' })
+    })
+
+    it('runs one explore and one spec job per repo at a time', () => {
+      const running: Job[] = [
+        { kind: 'explore', repo: 'acme/a', numbers: [1] },
+        { kind: 'spec', repo: 'acme/b', numbers: [7] },
+      ]
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({
+          'acme/a': { explore: [item(3)], spec: [item(8)] },
+          'acme/b': { spec: [item(9)] },
+        }),
+        busy: running,
+      })
+      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [8] })
+    })
+
+    it('passes over a job that just found nothing to do', () => {
+      const drained: Job = { kind: 'spec', repo: 'acme/a', numbers: [20] }
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({
+          'acme/a': { spec: [item(20)] },
+          'acme/b': { spec: [item(4)] },
+        }),
+        idle: [drained],
+      })
+      expect(job).toEqual({ kind: 'spec', repo: 'acme/b', numbers: [4] })
+    })
+
+    it('picks a job again once what it would work has changed', () => {
+      const drained: Job = { kind: 'spec', repo: 'acme/a', numbers: [20] }
+      const { job } = pickJob({
+        repos,
+        snapshot: snapshot({ 'acme/a': { spec: [item(20), item(21)] } }),
+        idle: [drained],
+      })
+      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [20, 21] })
     })
   })
 })

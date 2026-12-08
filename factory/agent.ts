@@ -16,7 +16,12 @@ import { remainingMs, type Workspace } from './workspace'
 // `git push` fails instead of succeeding. Anything that really wants your
 // credentials can still read them from your keychain.
 
-export type AgentScript = 'implement/implement.ts' | 'review/review.ts'
+export type AgentScript =
+  | 'implement/implement.ts'
+  | 'review/review.ts'
+  | 'explore/explore.ts'
+  | 'implement-spec/decompose.ts'
+  | 'implement-spec/build.ts'
 
 /** The skills every agent gets from the factory, whatever the repo ships. */
 export const FACTORY_SKILLS = ['pr', 'code-review'] as const

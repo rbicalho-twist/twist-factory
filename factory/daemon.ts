@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
 
 import { createGh, errorText, ghText } from './gh'
-import type { Deps } from './jobs/context'
+import type { Deps, JobResult } from './jobs/context'
+import { exploreIssues } from './jobs/explore'
 import { implementIssue } from './jobs/implement'
 import { reviewPullRequest } from './jobs/review'
+import { advanceSpecs } from './jobs/spec'
 import { ensureLabels } from './labels'
-import { pickJob, type Job, type Selection } from './select'
+import { isBatchJob, jobKey, pickJob, type Job, type Selection } from './select'
 import type { Settings } from './settings'
 import { say, sleep } from './shell'
 import { isStillWanted, takeSnapshot, type Taken } from './snapshot'
@@ -42,7 +44,9 @@ export const note = (
 }
 
 export const describeJob = (job: Job): string =>
-  `${job.kind} ${job.repo}#${job.number}`
+  isBatchJob(job)
+    ? `${job.kind} ${job.repo} [${job.numbers.map((n) => `#${n}`).join(', ')}]`
+    : `${job.kind} ${job.repo}#${job.number}`
 
 const activeRepos = (store: Store): RepoRecord[] =>
   store.listRepos().filter(({ state }) => state === 'active')
@@ -108,17 +112,28 @@ export const sweepRepos = async (store: Store): Promise<void> => {
   }
 }
 
-const dispatch = (deps: Deps, job: Job): Promise<boolean> =>
-  job.kind === 'review'
-    ? reviewPullRequest(deps, job.number)
-    : implementIssue(deps, job.number)
+const outcome = (succeeded: boolean): JobResult =>
+  succeeded ? 'succeeded' : 'failed'
 
-/** Runs one job, keeping the Mac awake while it does. Returns whether it succeeded. */
+const dispatch = async (deps: Deps, job: Job): Promise<JobResult> => {
+  switch (job.kind) {
+    case 'review':
+      return outcome(await reviewPullRequest(deps, job.number))
+    case 'implement':
+      return outcome(await implementIssue(deps, job.number))
+    case 'explore':
+      return exploreIssues(deps)
+    case 'spec':
+      return advanceSpecs(deps, job.numbers)
+  }
+}
+
+/** Runs one job, keeping the Mac awake while it does. */
 export const runJob = async (
   base: DaemonDeps,
   repo: RepoRecord,
   job: Job,
-): Promise<boolean> => {
+): Promise<JobResult> => {
   const awake = spawn('caffeinate', ['-i', '-w', String(process.pid)], {
     stdio: 'ignore',
   })
@@ -132,8 +147,11 @@ export const runJob = async (
 
 type Running = { readonly job: Job; readonly done: Promise<void> }
 
-const jobKey = (job: Job): string =>
-  `${job.repo.toLowerCase()}#${job.kind}#${job.number}`
+const FINISHED: Record<JobResult, string> = {
+  succeeded: 'succeeded',
+  failed: 'did not succeed',
+  'nothing-to-do': 'found nothing to do',
+}
 
 /** Polls the labels and runs what they ask for until Ctrl-C. Waits for running jobs to clean up before it returns. */
 export const watch = async (
@@ -143,17 +161,20 @@ export const watch = async (
 ): Promise<void> => {
   const { settings, store } = deps
   const running = new Map<string, Running>()
+  // Jobs that found nothing to do, and when. Not picked again for an
+  // interval, or a drained spec would be surveyed in a tight loop.
+  const idleJobs = new Map<string, { job: Job; at: number }>()
   let cursor: string | undefined
 
   const start = (repo: RepoRecord, job: Job) => {
     note(store, `Starting: ${describeJob(job)}`)
     const done = runJob(deps, repo, job)
-      .then((succeeded) =>
-        note(
-          store,
-          `Finished: ${describeJob(job)} ${succeeded ? 'succeeded' : 'did not succeed'}.`,
-        ),
-      )
+      .then((result) => {
+        if (result === 'nothing-to-do') {
+          idleJobs.set(jobKey(job), { job, at: Date.now() })
+        }
+        note(store, `Finished: ${describeJob(job)} ${FINISHED[result]}.`)
+      })
       .catch((error: unknown) =>
         note(
           store,
@@ -180,12 +201,16 @@ export const watch = async (
         'warn',
       )
     }
+    for (const [key, { at }] of idleJobs) {
+      if (Date.now() - at >= settings.intervalMs) idleJobs.delete(key)
+    }
     while (running.size < settings.concurrency && !deps.stopping()) {
       const selection: Selection = {
         repos,
         snapshot: taken.snapshot,
         cursor,
         busy: [...running.values()].map(({ job }) => job),
+        idle: [...idleJobs.values()].map(({ job }) => job),
       }
       const { job, cursor: next } = pickJob(selection)
       if (!job) return

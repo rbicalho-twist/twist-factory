@@ -3,9 +3,9 @@ import type { RepoRecord } from './store/types'
 
 // Which job the daemon runs next, from one look at the labels across every
 // registered repo. Finished work first: a review drains before a new build
-// starts, whichever repo either is in. Within a priority level the repos take
-// turns, from a cursor the daemon keeps, so one busy repo cannot starve the
-// others.
+// starts, whichever repo either is in, and a spec moves on only when nothing
+// else is waiting. Within a priority level the repos take turns, from a
+// cursor the daemon keeps, so one busy repo cannot starve the others.
 
 export type Item = {
   readonly number: number
@@ -16,6 +16,8 @@ export type Item = {
 export type RepoItems = {
   readonly review: readonly Item[]
   readonly implement: readonly Item[]
+  readonly explore: readonly Item[]
+  readonly spec: readonly Item[]
 }
 
 /** Every repo's items, keyed by `owner/name` in any case. */
@@ -23,26 +25,53 @@ export type Snapshot = ReadonlyMap<string, RepoItems>
 
 export type JobKind = keyof RepoItems
 
-export type Job = {
-  readonly kind: JobKind
+/** A job about one PR (review) or one issue (implement). */
+export type SingleJob = {
+  readonly kind: 'review' | 'implement'
   /** The repo as registered. */
   readonly repo: string
-  /** The PR (review) or issue (implement). */
   readonly number: number
 }
 
-/** The order jobs run in: earlier kinds first. */
-export const PRIORITY: readonly JobKind[] = ['review', 'implement']
+/**
+ * A job about a repo's whole set of items: every issue in the explore batch,
+ * or every spec that may have a step to take. The job lists the explore
+ * batch again itself; a spec job surveys each spec's queue in this order
+ * and moves the first one with work on by one step.
+ */
+export type BatchJob = {
+  readonly kind: 'explore' | 'spec'
+  /** The repo as registered. */
+  readonly repo: string
+  readonly numbers: readonly number[]
+}
 
-export type Busy = { readonly repo: string; readonly number: number }
+export type Job = SingleJob | BatchJob
+
+export const isBatchJob = (job: Job): job is BatchJob =>
+  job.kind === 'explore' || job.kind === 'spec'
+
+/** The order jobs run in: earlier kinds first. */
+export const PRIORITY: readonly JobKind[] = [
+  'review',
+  'implement',
+  'explore',
+  'spec',
+]
 
 export type Selection = {
   readonly repos: readonly RepoRecord[]
   readonly snapshot: Snapshot
   /** The repo that got the last job. Its turn comes last next time. */
   readonly cursor?: string
-  /** Items this daemon is running right now; their labels may not show it yet. */
-  readonly busy?: readonly Busy[]
+  /** Jobs this daemon is running right now; their labels may not show it yet. */
+  readonly busy?: readonly Job[]
+  /**
+   * Jobs that found nothing to do since the daemon last idled, such as a
+   * spec whose queue is drained. Not picked again until then, or the daemon
+   * would survey them in a tight loop.
+   */
+  readonly idle?: readonly Job[]
 }
 
 export type Picked = {
@@ -51,6 +80,14 @@ export type Picked = {
 }
 
 const key = (repo: string): string => repo.toLowerCase()
+
+/** The items a job works, oldest first. */
+export const jobItems = (job: Job): readonly number[] =>
+  isBatchJob(job) ? job.numbers : [job.number]
+
+/** Names a job by its repo, kind and items, whatever the repo's case. */
+export const jobKey = (job: Job): string =>
+  `${key(job.repo)}#${job.kind}#${jobItems(job).join(',')}`
 
 /** The active repos in turn order: the ones after the cursor, then the rest. */
 const turnOrder = (repos: readonly RepoRecord[], cursor?: string): string[] => {
@@ -64,31 +101,65 @@ const turnOrder = (repos: readonly RepoRecord[], cursor?: string): string[] => {
   return [...names.slice(after), ...names.slice(0, after)]
 }
 
-const oldest = (
-  items: readonly Item[],
-  isBusy: (number: number) => boolean,
-): number | undefined =>
+const has = (item: Item, label: string): boolean => item.labels.includes(label)
+
+const free = (items: readonly Item[], ...unless: string[]): number[] =>
   items
-    .filter((item) => !item.labels.includes(LABEL.inProgress))
+    .filter((item) => !has(item, LABEL.inProgress))
+    .filter((item) => !unless.some((label) => has(item, label)))
     .map(({ number }) => number)
-    .filter((number) => !isBusy(number))
-    .sort((a, b) => a - b)[0]
+    .sort((a, b) => a - b)
+
+/**
+ * The items a batch job of `kind` would take, oldest first. A spec whose
+ * decompose failed is parked with `agent:blocked`, or every tick would
+ * decompose it again.
+ */
+export const batchNumbers = (
+  kind: BatchJob['kind'],
+  items: readonly Item[],
+): number[] => (kind === 'spec' ? free(items, LABEL.blocked) : free(items))
+
+/** The job of `kind` this repo's items ask for, if any, before checking what is busy. */
+const candidate = (
+  kind: JobKind,
+  repo: string,
+  items: RepoItems,
+  isBusy: (number: number) => boolean,
+): Job | undefined => {
+  if (kind === 'review' || kind === 'implement') {
+    const number = free(items[kind]).find((n) => !isBusy(n))
+    return number === undefined ? undefined : { kind, repo, number }
+  }
+  const numbers = batchNumbers(kind, items[kind])
+  return numbers.length === 0 ? undefined : { kind, repo, numbers }
+}
 
 export const pickJob = (selection: Selection): Picked => {
   const byKey = new Map(
     [...selection.snapshot].map(([repo, items]) => [key(repo), items]),
   )
-  const busy = new Set(
-    (selection.busy ?? []).map(({ repo, number }) => `${key(repo)}#${number}`),
+  const busy = selection.busy ?? []
+  const busyItems = new Set(
+    busy.flatMap((job) =>
+      jobItems(job).map((number) => `${key(job.repo)}#${number}`),
+    ),
   )
+  // One explore and one spec job per repo at a time: two would take the
+  // same batch, or build the same frontier ticket.
+  const busyBatches = new Set(
+    busy.filter(isBatchJob).map((job) => `${key(job.repo)}#${job.kind}`),
+  )
+  const idle = new Set((selection.idle ?? []).map(jobKey))
   const order = turnOrder(selection.repos, selection.cursor)
   for (const kind of PRIORITY) {
     for (const repo of order) {
-      const items = byKey.get(key(repo))?.[kind] ?? []
-      const number = oldest(items, (n) => busy.has(`${key(repo)}#${n}`))
-      if (number !== undefined) {
-        return { job: { kind, repo, number }, cursor: repo }
-      }
+      const items = byKey.get(key(repo))
+      if (!items || busyBatches.has(`${key(repo)}#${kind}`)) continue
+      const job = candidate(kind, repo, items, (n) =>
+        busyItems.has(`${key(repo)}#${n}`),
+      )
+      if (job && !idle.has(jobKey(job))) return { job, cursor: repo }
     }
   }
   return { job: null, cursor: selection.cursor }

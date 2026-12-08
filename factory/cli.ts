@@ -8,11 +8,12 @@ import {
   watch,
   type DaemonDeps,
 } from './daemon'
-import { errorText } from './gh'
+import { errorText, ghText } from './gh'
+import { LABEL } from './labels'
 import { acquireLock } from './lock'
 import { checkMachine, checkWriteAccess, refreshRepoAccess } from './preflight'
 import { repoCommand, UsageError } from './registry'
-import type { Job } from './select'
+import { batchNumbers, type Job } from './select'
 import { loadSettings } from './settings'
 import { killAll, say, setFactoryLog } from './shell'
 import { openStore, type Store } from './store/store'
@@ -23,12 +24,17 @@ import { pruneOldWorktrees } from './workspace'
 //   npm run factory                                    watch the labels until Ctrl-C
 //   npm run factory -- run <owner/name> review <pr>
 //   npm run factory -- run <owner/name> implement <issue>
+//   npm run factory -- run <owner/name> explore
+//   npm run factory -- run <owner/name> spec [<issue>]
 //   npm run factory -- repo add|remove|list|pause|resume|set …
 
 const USAGE = `Usage:
   factory                                      watch every active repo's labels until Ctrl-C
   factory run <owner/name> review <pr>         run one job now, then exit
   factory run <owner/name> implement <issue>
+  factory run <owner/name> explore             explore every open agent:explore issue
+  factory run <owner/name> spec [<issue>]      move one spec on by a step (by default the
+                                               first agent:implement-spec issue with work)
   factory repo …                               manage the registry (factory repo --help)`
 
 const fail = (text: string): never => {
@@ -106,10 +112,65 @@ const parseJob = (args: string[]): Job => {
   if (kind === 'review' || kind === 'implement') {
     return { kind, repo, number: positiveNumber(raw) }
   }
-  if (kind === 'explore' || kind === 'spec') {
-    return fail(`\`factory run … ${kind}\` is not built yet.`)
+  if (kind === 'explore') {
+    // The job lists its batch itself.
+    return raw === undefined ? { kind, repo, numbers: [] } : fail(USAGE)
+  }
+  if (kind === 'spec') {
+    return {
+      kind,
+      repo,
+      numbers: raw === undefined ? [] : [positiveNumber(raw)],
+    }
   }
   return fail(USAGE)
+}
+
+/** Refuses a spec the daemon would not pick: decomposing any other issue would write tickets for it. */
+const checkSpec = async (repo: string, spec: number): Promise<void> => {
+  const { state, labels } = JSON.parse(
+    await ghText(['issue', 'view', String(spec), '--json', 'state,labels'], {
+      repo,
+    }),
+  ) as { state: string; labels: { name: string }[] }
+  const names = labels.map(({ name }) => name)
+  if (state !== 'OPEN' || !names.includes(LABEL.implementSpec)) {
+    fail(`${repo}#${spec} is not an open \`${LABEL.implementSpec}\` issue.`)
+  } else if (names.includes(LABEL.blocked)) {
+    fail(
+      `${repo}#${spec} is parked with \`${LABEL.blocked}\`. Close any tickets it wrote, then take the label off to retry.`,
+    )
+  } else if (names.includes(LABEL.inProgress)) {
+    fail(`${repo}#${spec} is already in progress.`)
+  }
+}
+
+/** The repo's specs a spec job would survey, as the daemon would pick them. */
+const openSpecs = async (repo: string): Promise<number[]> => {
+  const listed = JSON.parse(
+    await ghText(
+      [
+        'issue',
+        'list',
+        '--state',
+        'open',
+        '--label',
+        LABEL.implementSpec,
+        '--limit',
+        '1000',
+        '--json',
+        'number,labels',
+      ],
+      { repo },
+    ),
+  ) as { number: number; labels: { name: string }[] }[]
+  return batchNumbers(
+    'spec',
+    listed.map(({ number, labels }) => ({
+      number,
+      labels: labels.map(({ name }) => name),
+    })),
+  )
 }
 
 const runCommand = async (store: Store, args: string[]): Promise<void> => {
@@ -128,11 +189,16 @@ const runCommand = async (store: Store, args: string[]): Promise<void> => {
   } else if (repo.state === 'disabled') {
     fail(`${repo.repo} is disabled: ${repo.disabledReason ?? 'unknown reason'}`)
   }
-  const succeeded = await runJob(daemonDeps(store), repo, {
-    ...job,
-    repo: repo.repo,
-  })
-  process.exitCode = succeeded ? 0 : 1
+  if (job.kind === 'spec' && job.numbers.length > 0) {
+    await checkSpec(repo.repo, job.numbers[0])
+  }
+  const resolved: Job =
+    job.kind === 'spec' && job.numbers.length === 0
+      ? { ...job, repo: repo.repo, numbers: await openSpecs(repo.repo) }
+      : { ...job, repo: repo.repo }
+  const result = await runJob(daemonDeps(store), repo, resolved)
+  if (result === 'nothing-to-do') say('Nothing to do.')
+  process.exitCode = result === 'failed' ? 1 : 0
 }
 
 const watchCommand = async (store: Store): Promise<void> => {
