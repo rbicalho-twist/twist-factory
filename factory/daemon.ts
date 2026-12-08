@@ -10,6 +10,7 @@ import { advanceSpecs } from './jobs/spec'
 import { ensureLabels } from './labels'
 import {
   isBatchJob,
+  itemNumber,
   jobKey,
   pickJob,
   type Job,
@@ -57,10 +58,11 @@ export const note = (
   store.recordEvent(null, level, message)
 }
 
-export const describeJob = (job: Job): string =>
-  isBatchJob(job)
-    ? `${job.kind} ${job.repo} [${job.numbers.map((n) => `#${n}`).join(', ')}]`
-    : `${job.kind} ${job.repo}#${job.number}`
+export const describeJob = (job: Job): string => {
+  if (!isBatchJob(job)) return `${job.kind} ${job.repo}#${itemNumber(job.item)}`
+  const items = job.items.map((item) => `#${itemNumber(item)}`)
+  return `${job.kind} ${job.repo} [${items.join(', ')}]`
+}
 
 const activeRepos = (store: Store): RepoRecord[] =>
   store.listRepos().filter(({ state }) => state === 'active')
@@ -132,13 +134,16 @@ const outcome = (succeeded: boolean): JobResult =>
 const dispatch = async (deps: Deps, job: Job): Promise<JobResult> => {
   switch (job.kind) {
     case 'review':
-      return outcome(await reviewPullRequest(deps, job.number))
+      return outcome(await reviewPullRequest(deps, job.item.pr))
     case 'implement':
-      return outcome(await implementIssue(deps, job.number))
+      return outcome(await implementIssue(deps, job.item.issue))
     case 'explore':
       return exploreIssues(deps)
     case 'spec':
-      return advanceSpecs(deps, job.numbers)
+      return advanceSpecs(
+        deps,
+        job.items.map(({ issue }) => issue),
+      )
   }
 }
 

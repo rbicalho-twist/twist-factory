@@ -130,7 +130,7 @@ const decompose = async (deps: Deps, spec: number): Promise<boolean> => {
   const ws = createWorkspace(deps.settings, deps.store, {
     repo: deps.repo.repo,
     kind: 'spec',
-    items: [spec],
+    items: [{ issue: spec }],
     name: `decompose-${spec}`,
     timeoutMinutes: DECOMPOSE_TIMEOUT_MINUTES,
   })

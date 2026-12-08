@@ -8,6 +8,7 @@ import type {
   CommandRecord,
   EventLevel,
   EventRecord,
+  ItemRef,
   JobKind,
   JobRecord,
   JobStatus,
@@ -88,6 +89,17 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE events_v2 RENAME TO events;
   CREATE INDEX events_job ON events (job_id, id);
   `,
+  // 3: job items say whether each is an issue or a PR. A review works one
+  // PR; every other kind works issues.
+  `
+  UPDATE jobs SET items = (
+    SELECT json_group_array(json_object(
+      CASE jobs.kind WHEN 'review' THEN 'pr' ELSE 'issue' END,
+      each.value
+    ))
+    FROM json_each(jobs.items) AS each
+  );
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length
@@ -120,7 +132,7 @@ export type NewJob = {
   readonly id: string
   readonly repo: string
   readonly kind: JobKind
-  readonly items: readonly number[]
+  readonly items: readonly ItemRef[]
   readonly runDir?: string
 }
 
@@ -193,7 +205,7 @@ const toJob = (row: Row): JobRecord => ({
   id: String(row.id),
   repo: String(row.repo),
   kind: String(row.kind) as JobKind,
-  items: JSON.parse(String(row.items)) as number[],
+  items: JSON.parse(String(row.items)) as ItemRef[],
   status: String(row.status) as JobStatus,
   startedAt: text(row.started_at),
   finishedAt: text(row.finished_at),

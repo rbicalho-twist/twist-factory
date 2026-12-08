@@ -1,5 +1,5 @@
 import { LABEL } from './labels'
-import type { RepoRecord } from './store/types'
+import type { IssueRef, ItemRef, PrRef, RepoRecord } from './store/types'
 
 // Which job the daemon runs next, from one look at the labels across every
 // registered repo. Finished work first: a review drains before a new build
@@ -27,12 +27,19 @@ export type Snapshot = ReadonlyMap<string, RepoItems>
 export type JobKind = keyof RepoItems
 
 /** A job about one PR (review) or one issue (implement). */
-export type SingleJob = {
-  readonly kind: 'review' | 'implement'
-  /** The repo as registered. */
-  readonly repo: string
-  readonly number: number
-}
+export type SingleJob =
+  | {
+      readonly kind: 'review'
+      /** The repo as registered. */
+      readonly repo: string
+      readonly item: PrRef
+    }
+  | {
+      readonly kind: 'implement'
+      /** The repo as registered. */
+      readonly repo: string
+      readonly item: IssueRef
+    }
 
 /**
  * A job about a repo's whole set of items: every issue in the explore batch,
@@ -44,7 +51,7 @@ export type BatchJob = {
   readonly kind: 'explore' | 'spec'
   /** The repo as registered. */
   readonly repo: string
-  readonly numbers: readonly number[]
+  readonly items: readonly IssueRef[]
 }
 
 export type Job = SingleJob | BatchJob
@@ -92,13 +99,29 @@ export type Picked = {
 
 const key = (repo: string): string => repo.toLowerCase()
 
+/** The item's issue or PR number. */
+export const itemNumber = (item: ItemRef): number =>
+  'pr' in item ? item.pr : item.issue
+
+/** Names an item so that issue 17 and PR 17 differ: `issue:17`, `pr:17`. */
+export const itemKey = (item: ItemRef): string =>
+  'pr' in item ? `pr:${item.pr}` : `issue:${item.issue}`
+
+/** Issue numbers as the items a batch job works. */
+export const issueRefs = (issues: readonly number[]): IssueRef[] =>
+  issues.map((issue) => ({ issue }))
+
 /** The items a job works, oldest first. */
-export const jobItems = (job: Job): readonly number[] =>
-  isBatchJob(job) ? job.numbers : [job.number]
+export const jobItems = (job: Job): readonly ItemRef[] =>
+  isBatchJob(job) ? job.items : [job.item]
 
 /** Names a job by its repo, kind and items, whatever the repo's case. */
 export const jobKey = (job: Job): string =>
-  `${key(job.repo)}#${job.kind}#${jobItems(job).join(',')}`
+  `${key(job.repo)}#${job.kind}#${jobItems(job).map(itemKey).join(',')}`
+
+/** Names one item in one repo, for the busy check. */
+const repoItemKey = (repo: string, item: ItemRef): string =>
+  `${key(repo)}#${itemKey(item)}`
 
 /** The active repos in turn order: the ones after the cursor, then the rest. */
 const turnOrder = (repos: readonly RepoRecord[], cursor?: string): string[] => {
@@ -136,14 +159,20 @@ const candidate = (
   kind: JobKind,
   repo: string,
   items: RepoItems,
-  isBusy: (number: number) => boolean,
+  isBusy: (item: ItemRef) => boolean,
 ): Job | undefined => {
-  if (kind === 'review' || kind === 'implement') {
-    const number = free(items[kind]).find((n) => !isBusy(n))
-    return number === undefined ? undefined : { kind, repo, number }
+  if (kind === 'review') {
+    const pr = free(items.review).find((n) => !isBusy({ pr: n }))
+    return pr === undefined ? undefined : { kind, repo, item: { pr } }
+  }
+  if (kind === 'implement') {
+    const issue = free(items.implement).find((n) => !isBusy({ issue: n }))
+    return issue === undefined ? undefined : { kind, repo, item: { issue } }
   }
   const numbers = batchNumbers(kind, items[kind])
-  return numbers.length === 0 ? undefined : { kind, repo, numbers }
+  return numbers.length === 0
+    ? undefined
+    : { kind, repo, items: issueRefs(numbers) }
 }
 
 export const pickJob = (selection: Selection): Picked => {
@@ -153,7 +182,7 @@ export const pickJob = (selection: Selection): Picked => {
   const busy = selection.busy ?? []
   const busyItems = new Set(
     busy.flatMap((job) =>
-      jobItems(job).map((number) => `${key(job.repo)}#${number}`),
+      jobItems(job).map((item) => repoItemKey(job.repo, item)),
     ),
   )
   // One explore and one spec job per repo at a time: two would take the
@@ -164,7 +193,7 @@ export const pickJob = (selection: Selection): Picked => {
   const clashes = (job: Job): boolean =>
     isBatchJob(job)
       ? busyBatches.has(`${key(job.repo)}#${job.kind}`)
-      : busyItems.has(`${key(job.repo)}#${job.number}`)
+      : busyItems.has(repoItemKey(job.repo, job.item))
   // A command runs whatever the labels say, and even if the same job just
   // found nothing to do: someone asked for it. It waits while it would clash.
   const command = (selection.queued ?? []).find(({ job }) => !clashes(job))
@@ -181,8 +210,8 @@ export const pickJob = (selection: Selection): Picked => {
     for (const repo of order) {
       const items = byKey.get(key(repo))
       if (!items || busyBatches.has(`${key(repo)}#${kind}`)) continue
-      const job = candidate(kind, repo, items, (n) =>
-        busyItems.has(`${key(repo)}#${n}`),
+      const job = candidate(kind, repo, items, (item) =>
+        busyItems.has(repoItemKey(repo, item)),
       )
       if (job && !idle.has(jobKey(job))) return { job, cursor: repo }
     }

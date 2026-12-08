@@ -42,7 +42,7 @@ describe('pickJob', () => {
         'acme/c': { review: [item(9)] },
       }),
     })
-    expect(job).toEqual({ kind: 'review', repo: 'acme/c', number: 9 })
+    expect(job).toEqual({ kind: 'review', repo: 'acme/c', item: { pr: 9 } })
   })
 
   it('implements when no review is waiting', () => {
@@ -50,7 +50,11 @@ describe('pickJob', () => {
       repos,
       snapshot: snapshot({ 'acme/b': { implement: [item(3)] } }),
     })
-    expect(job).toEqual({ kind: 'implement', repo: 'acme/b', number: 3 })
+    expect(job).toEqual({
+      kind: 'implement',
+      repo: 'acme/b',
+      item: { issue: 3 },
+    })
   })
 
   it('takes the oldest item in a repo first', () => {
@@ -60,7 +64,7 @@ describe('pickJob', () => {
         'acme/a': { implement: [item(12), item(4), item(7)] },
       }),
     })
-    expect(job).toMatchObject({ number: 4 })
+    expect(job).toMatchObject({ item: { issue: 4 } })
   })
 
   it('skips an item another job already holds', () => {
@@ -70,16 +74,29 @@ describe('pickJob', () => {
         'acme/a': { review: [item(4, 'agent:in-progress'), item(8)] },
       }),
     })
-    expect(job).toMatchObject({ repo: 'acme/a', number: 8 })
+    expect(job).toMatchObject({ repo: 'acme/a', item: { pr: 8 } })
   })
 
   it('skips an item this daemon is already running', () => {
     const { job } = pickJob({
       repos,
       snapshot: snapshot({ 'acme/a': { review: [item(4), item(8)] } }),
-      busy: [{ kind: 'review', repo: 'acme/a', number: 4 }],
+      busy: [{ kind: 'review', repo: 'acme/a', item: { pr: 4 } }],
     })
-    expect(job).toMatchObject({ repo: 'acme/a', number: 8 })
+    expect(job).toMatchObject({ repo: 'acme/a', item: { pr: 8 } })
+  })
+
+  it('tells an issue and a PR with the same number apart', () => {
+    const { job } = pickJob({
+      repos,
+      snapshot: snapshot({ 'acme/a': { implement: [item(17)] } }),
+      busy: [{ kind: 'review', repo: 'acme/a', item: { pr: 17 } }],
+    })
+    expect(job).toEqual({
+      kind: 'implement',
+      repo: 'acme/a',
+      item: { issue: 17 },
+    })
   })
 
   it('retries a blocked item whose trigger label was put back', () => {
@@ -89,7 +106,7 @@ describe('pickJob', () => {
         'acme/a': { implement: [item(5, 'agent:blocked')] },
       }),
     })
-    expect(job).toMatchObject({ kind: 'implement', number: 5 })
+    expect(job).toMatchObject({ kind: 'implement', item: { issue: 5 } })
   })
 
   it('skips paused and disabled repos', () => {
@@ -105,7 +122,11 @@ describe('pickJob', () => {
         'acme/c': { implement: [item(3)] },
       }),
     })
-    expect(job).toEqual({ kind: 'implement', repo: 'acme/c', number: 3 })
+    expect(job).toEqual({
+      kind: 'implement',
+      repo: 'acme/c',
+      item: { issue: 3 },
+    })
   })
 
   it('ignores items from repos that are not registered', () => {
@@ -121,7 +142,7 @@ describe('pickJob', () => {
       repos: [repo('Acme/Web')],
       snapshot: snapshot({ 'acme/web': { review: [item(1)] } }),
     })
-    expect(job).toEqual({ kind: 'review', repo: 'Acme/Web', number: 1 })
+    expect(job).toEqual({ kind: 'review', repo: 'Acme/Web', item: { pr: 1 } })
   })
 
   describe('round-robin within a priority level', () => {
@@ -165,7 +186,11 @@ describe('pickJob', () => {
         }),
         cursor: 'acme/a',
       })
-      expect(picked.job).toEqual({ kind: 'review', repo: 'acme/c', number: 1 })
+      expect(picked.job).toEqual({
+        kind: 'review',
+        repo: 'acme/c',
+        item: { pr: 1 },
+      })
     })
 
     it('keeps priority ahead of the turn order', () => {
@@ -225,7 +250,11 @@ describe('pickJob', () => {
           },
         }),
       })
-      expect(job).toEqual({ kind: 'explore', repo: 'acme/b', numbers: [2, 9] })
+      expect(job).toEqual({
+        kind: 'explore',
+        repo: 'acme/b',
+        items: [{ issue: 2 }, { issue: 9 }],
+      })
     })
 
     it("lists a repo's specs oldest first, leaving out blocked and in-progress ones", () => {
@@ -242,7 +271,11 @@ describe('pickJob', () => {
           },
         }),
       })
-      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [20, 30] })
+      expect(job).toEqual({
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 20 }, { issue: 30 }],
+      })
     })
 
     it('passes over a repo whose only spec is parked as blocked', () => {
@@ -253,7 +286,11 @@ describe('pickJob', () => {
           'acme/b': { spec: [item(4)] },
         }),
       })
-      expect(job).toEqual({ kind: 'spec', repo: 'acme/b', numbers: [4] })
+      expect(job).toEqual({
+        kind: 'spec',
+        repo: 'acme/b',
+        items: [{ issue: 4 }],
+      })
       expect(
         pickJob({
           repos,
@@ -283,8 +320,8 @@ describe('pickJob', () => {
 
     it('runs one explore and one spec job per repo at a time', () => {
       const running: Job[] = [
-        { kind: 'explore', repo: 'acme/a', numbers: [1] },
-        { kind: 'spec', repo: 'acme/b', numbers: [7] },
+        { kind: 'explore', repo: 'acme/a', items: [{ issue: 1 }] },
+        { kind: 'spec', repo: 'acme/b', items: [{ issue: 7 }] },
       ]
       const { job } = pickJob({
         repos,
@@ -294,11 +331,19 @@ describe('pickJob', () => {
         }),
         busy: running,
       })
-      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [8] })
+      expect(job).toEqual({
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 8 }],
+      })
     })
 
     it('passes over a job that just found nothing to do', () => {
-      const drained: Job = { kind: 'spec', repo: 'acme/a', numbers: [20] }
+      const drained: Job = {
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 20 }],
+      }
       const { job } = pickJob({
         repos,
         snapshot: snapshot({
@@ -307,17 +352,29 @@ describe('pickJob', () => {
         }),
         idle: [drained],
       })
-      expect(job).toEqual({ kind: 'spec', repo: 'acme/b', numbers: [4] })
+      expect(job).toEqual({
+        kind: 'spec',
+        repo: 'acme/b',
+        items: [{ issue: 4 }],
+      })
     })
 
     it('picks a job again once what it would work has changed', () => {
-      const drained: Job = { kind: 'spec', repo: 'acme/a', numbers: [20] }
+      const drained: Job = {
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 20 }],
+      }
       const { job } = pickJob({
         repos,
         snapshot: snapshot({ 'acme/a': { spec: [item(20), item(21)] } }),
         idle: [drained],
       })
-      expect(job).toEqual({ kind: 'spec', repo: 'acme/a', numbers: [20, 21] })
+      expect(job).toEqual({
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 20 }, { issue: 21 }],
+      })
     })
   })
 })

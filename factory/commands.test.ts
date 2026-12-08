@@ -65,15 +65,15 @@ describe('triageCommands', () => {
       queued: [
         {
           commandId: review.id,
-          job: { kind: 'review', repo: 'Acme/Web', number: 7 },
+          job: { kind: 'review', repo: 'Acme/Web', item: { pr: 7 } },
         },
         {
           commandId: implement.id,
-          job: { kind: 'implement', repo: 'acme/api', number: 3 },
+          job: { kind: 'implement', repo: 'acme/api', item: { issue: 3 } },
         },
         {
           commandId: explore.id,
-          job: { kind: 'explore', repo: 'Acme/Web', numbers: [] },
+          job: { kind: 'explore', repo: 'Acme/Web', items: [] },
         },
       ],
       rejected: [],
@@ -92,7 +92,11 @@ describe('triageCommands', () => {
     expect(queued).toEqual([
       {
         commandId: command.id,
-        job: { kind: 'spec', repo: 'Acme/Web', numbers: [4, 9] },
+        job: {
+          kind: 'spec',
+          repo: 'Acme/Web',
+          items: [{ issue: 4 }, { issue: 9 }],
+        },
       },
     ])
   })
@@ -105,7 +109,7 @@ describe('triageCommands', () => {
     expect(queued).toEqual([
       {
         commandId: command.id,
-        job: { kind: 'spec', repo: 'Acme/Web', numbers: [9] },
+        job: { kind: 'spec', repo: 'Acme/Web', items: [{ issue: 9 }] },
       },
     ])
   })
@@ -181,7 +185,7 @@ describe('pickJob with queued commands', () => {
     expect(
       pickJob({ repos, snapshot: labelled, queued, cursor: 'acme/api' }),
     ).toEqual({
-      job: { kind: 'explore', repo: 'acme/api', numbers: [] },
+      job: { kind: 'explore', repo: 'acme/api', items: [] },
       commandId: command.id,
       cursor: 'acme/api',
     })
@@ -199,9 +203,11 @@ describe('pickJob with queued commands', () => {
   it('leaves a command queued while its item is busy, and falls back to labels', () => {
     enqueue('acme/web', { kind: 'review', pr: 1 })
     const { queued } = triage(labelled)
-    const busy = [{ kind: 'review', repo: 'acme/web', number: 1 } as const]
+    const busy = [
+      { kind: 'review', repo: 'acme/web', item: { pr: 1 } } as const,
+    ]
     expect(pickJob({ repos, snapshot: labelled, queued, busy })).toEqual({
-      job: { kind: 'implement', repo: 'acme/api', number: 2 },
+      job: { kind: 'implement', repo: 'acme/api', item: { issue: 2 } },
       cursor: 'acme/api',
     })
   })
@@ -209,7 +215,9 @@ describe('pickJob with queued commands', () => {
   it('leaves an explore command queued while that repo is exploring', () => {
     enqueue('acme/web', { kind: 'explore' })
     const { queued } = triage()
-    const busy = [{ kind: 'explore', repo: 'acme/web', numbers: [3] } as const]
+    const busy = [
+      { kind: 'explore', repo: 'acme/web', items: [{ issue: 3 }] } as const,
+    ]
     expect(
       pickJob({ repos, snapshot: snapshot({}), queued, busy }).job,
     ).toBeNull()
@@ -221,7 +229,9 @@ describe('pickJob with queued commands', () => {
       snapshot({ 'acme/web': { spec: [item(8, 'agent:in-progress')] } }),
     )
     expect(rejected).toEqual([])
-    const busy = [{ kind: 'spec', repo: 'Acme/Web', numbers: [8] } as const]
+    const busy = [
+      { kind: 'spec', repo: 'Acme/Web', items: [{ issue: 8 }] } as const,
+    ]
     expect(
       pickJob({ repos, snapshot: snapshot({}), queued, busy }).job,
     ).toBeNull()
@@ -233,7 +243,7 @@ describe('pickJob with queued commands', () => {
   it('runs a command for a job that just found nothing to do', () => {
     const command = enqueue('acme/web', { kind: 'explore' })
     const { queued } = triage()
-    const idle = [{ kind: 'explore', repo: 'Acme/Web', numbers: [] } as const]
+    const idle = [{ kind: 'explore', repo: 'Acme/Web', items: [] } as const]
     expect(
       pickJob({ repos, snapshot: snapshot({}), queued, idle }).commandId,
     ).toBe(command.id)

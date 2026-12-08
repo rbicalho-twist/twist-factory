@@ -160,12 +160,12 @@ describe('jobs and events', () => {
       id: 'job-1',
       repo: 'acme/web',
       kind: 'implement',
-      items: [12],
+      items: [{ issue: 12 }],
       runDir: '/runs/job-1',
     })
     expect(store.getJob('job-1')).toMatchObject({
       status: 'running',
-      items: [12],
+      items: [{ issue: 12 }],
       runDir: '/runs/job-1',
       finishedAt: null,
       outcome: null,
@@ -177,8 +177,18 @@ describe('jobs and events', () => {
   })
 
   it('lists jobs newest first, per repo', () => {
-    store.startJob({ id: 'a', repo: 'acme/web', kind: 'implement', items: [1] })
-    store.startJob({ id: 'b', repo: 'acme/api', kind: 'review', items: [2] })
+    store.startJob({
+      id: 'a',
+      repo: 'acme/web',
+      kind: 'implement',
+      items: [{ issue: 1 }],
+    })
+    store.startJob({
+      id: 'b',
+      repo: 'acme/api',
+      kind: 'review',
+      items: [{ pr: 2 }],
+    })
     store.startJob({ id: 'c', repo: 'acme/web', kind: 'explore', items: [] })
     expect(store.listJobs().map(({ id }) => id)).toEqual(['c', 'b', 'a'])
     expect(store.listJobs({ repo: 'acme/web' }).map(({ id }) => id)).toEqual([
@@ -189,7 +199,12 @@ describe('jobs and events', () => {
   })
 
   it('records a job’s events in order', () => {
-    store.startJob({ id: 'a', repo: 'acme/web', kind: 'implement', items: [1] })
+    store.startJob({
+      id: 'a',
+      repo: 'acme/web',
+      kind: 'implement',
+      items: [{ issue: 1 }],
+    })
     store.recordEvent('a', 'info', 'Preparing the worktree')
     store.recordEvent('a', 'error', 'npm ci failed')
     expect(
@@ -201,7 +216,12 @@ describe('jobs and events', () => {
   })
 
   it('records the daemon’s own events apart from any job’s', () => {
-    store.startJob({ id: 'a', repo: 'acme/web', kind: 'review', items: [1] })
+    store.startJob({
+      id: 'a',
+      repo: 'acme/web',
+      kind: 'review',
+      items: [{ pr: 1 }],
+    })
     store.recordEvent('a', 'info', 'Reviewing')
     store.recordEvent(null, 'info', 'Tick: review acme/web#1')
     store.recordEvent(null, 'warn', 'Tick failed: gh timed out')
@@ -218,8 +238,18 @@ describe('jobs and events', () => {
   })
 
   it('parks the jobs a dead daemon left running as blocked', () => {
-    store.startJob({ id: 'a', repo: 'acme/web', kind: 'review', items: [1] })
-    store.startJob({ id: 'b', repo: 'acme/web', kind: 'implement', items: [2] })
+    store.startJob({
+      id: 'a',
+      repo: 'acme/web',
+      kind: 'review',
+      items: [{ pr: 1 }],
+    })
+    store.startJob({
+      id: 'b',
+      repo: 'acme/web',
+      kind: 'implement',
+      items: [{ issue: 2 }],
+    })
     store.finishJob('b', { status: 'succeeded', outcome: 'Opened #3' })
     const parked = store.abandonRunningJobs('The factory stopped mid-run.')
     expect(parked.map(({ id }) => id)).toEqual(['a'])
@@ -250,6 +280,30 @@ describe('migrating a version 1 store', () => {
     expect(store.listDaemonEvents().map(({ message }) => message)).toEqual([
       'Started',
     ])
+  })
+})
+
+describe('migrating a version 2 store', () => {
+  it('types the bare item numbers its jobs recorded', () => {
+    store.close()
+    fs.rmSync(file)
+    const db = new DatabaseSync(file)
+    db.exec(MIGRATIONS[0])
+    db.exec(MIGRATIONS[1])
+    db.exec('PRAGMA user_version = 2')
+    db.exec(
+      `INSERT INTO jobs (id, repo, kind, items, status, seq) VALUES
+         ('r', 'acme/web', 'review', '[17]', 'succeeded', 1),
+         ('i', 'acme/web', 'implement', '[17]', 'succeeded', 2),
+         ('s', 'acme/web', 'spec', '[4,9]', 'succeeded', 3),
+         ('e', 'acme/web', 'explore', '[]', 'nothing-to-do', 4);`,
+    )
+    db.close()
+    store = openStore(file)
+    expect(store.getJob('r')!.items).toEqual([{ pr: 17 }])
+    expect(store.getJob('i')!.items).toEqual([{ issue: 17 }])
+    expect(store.getJob('s')!.items).toEqual([{ issue: 4 }, { issue: 9 }])
+    expect(store.getJob('e')!.items).toEqual([])
   })
 })
 

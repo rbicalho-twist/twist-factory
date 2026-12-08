@@ -14,7 +14,7 @@ import { LABEL } from './labels'
 import { acquireLock } from './lock'
 import { checkMachine, checkWriteAccess, refreshRepoAccess } from './preflight'
 import { repoCommand, UsageError } from './registry'
-import { batchNumbers, type Job } from './select'
+import { batchNumbers, issueRefs, type Job } from './select'
 import { serviceCommand } from './service'
 import { loadSettings } from './settings'
 import { killAll, say, setFactoryLog } from './shell'
@@ -113,18 +113,21 @@ const daemonDeps = (store: Store): DaemonDeps => ({
 const parseJob = (args: string[]): Job => {
   const [repo, kind, raw, ...extra] = args
   if (!repo || extra.length > 0) return fail(USAGE)
-  if (kind === 'review' || kind === 'implement') {
-    return { kind, repo, number: positiveNumber(raw) }
+  if (kind === 'review') {
+    return { kind, repo, item: { pr: positiveNumber(raw) } }
+  }
+  if (kind === 'implement') {
+    return { kind, repo, item: { issue: positiveNumber(raw) } }
   }
   if (kind === 'explore') {
     // The job lists its batch itself.
-    return raw === undefined ? { kind, repo, numbers: [] } : fail(USAGE)
+    return raw === undefined ? { kind, repo, items: [] } : fail(USAGE)
   }
   if (kind === 'spec') {
     return {
       kind,
       repo,
-      numbers: raw === undefined ? [] : [positiveNumber(raw)],
+      items: raw === undefined ? [] : [{ issue: positiveNumber(raw) }],
     }
   }
   return fail(USAGE)
@@ -192,12 +195,16 @@ const runCommand = async (store: Store, args: string[]): Promise<void> => {
   } else if (repo.state === 'disabled') {
     fail(`${repo.repo} is disabled: ${repo.disabledReason ?? 'unknown reason'}`)
   }
-  if (job.kind === 'spec' && job.numbers.length > 0) {
-    await checkSpec(repo.repo, job.numbers[0])
+  if (job.kind === 'spec' && job.items.length > 0) {
+    await checkSpec(repo.repo, job.items[0].issue)
   }
   const resolved: Job =
-    job.kind === 'spec' && job.numbers.length === 0
-      ? { ...job, repo: repo.repo, numbers: await openSpecs(repo.repo) }
+    job.kind === 'spec' && job.items.length === 0
+      ? {
+          ...job,
+          repo: repo.repo,
+          items: issueRefs(await openSpecs(repo.repo)),
+        }
       : { ...job, repo: repo.repo }
   const result = await runJob(daemonDeps(store), repo, resolved)
   if (result === 'nothing-to-do') say('Nothing to do.')

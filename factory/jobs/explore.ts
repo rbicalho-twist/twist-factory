@@ -10,6 +10,7 @@ import {
 } from '../explore-plan'
 import { attachFlags, attempt } from '../gh'
 import { LABEL } from '../labels'
+import { issueRefs } from '../select'
 import { sleep } from '../shell'
 import { withTrustedComments, type Issue } from '../ticket'
 import {
@@ -158,7 +159,7 @@ export const exploreIssues = async (deps: Deps): Promise<JobResult> => {
   const ws = createWorkspace(deps.settings, deps.store, {
     repo: deps.repo.repo,
     kind: 'explore',
-    items: batch,
+    items: issueRefs(batch),
     name: 'explore',
     timeoutMinutes: EXPLORE_TIMEOUT_MINUTES,
   })

@@ -218,7 +218,7 @@ export const reviewPullRequest = async (
   const ws = createWorkspace(deps.settings, deps.store, {
     repo: deps.repo.repo,
     kind: 'review',
-    items: [pr],
+    items: [{ pr }],
     name: `review-${pr}`,
     timeoutMinutes: REVIEW_TIMEOUT_MINUTES,
   })

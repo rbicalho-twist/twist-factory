@@ -135,7 +135,7 @@ describe('takeSnapshot', () => {
 })
 
 describe('isStillWanted', () => {
-  const job = { kind: 'review', repo: 'acme/a', number: 4 } as const
+  const job = { kind: 'review', repo: 'acme/a', item: { pr: 4 } } as const
   const viewed = (state: string, ...labels: string[]) =>
     fakeGh(() => ({ state, labels: labels.map((name) => ({ name })) })).gh
 
@@ -164,7 +164,11 @@ describe('isStillWanted', () => {
 
   it('views the item in its own repo', async () => {
     const { gh, calls } = fakeGh(() => ({ state: 'OPEN', labels: [] }))
-    await isStillWanted(gh, { kind: 'implement', repo: 'acme/b', number: 9 })
+    await isStillWanted(gh, {
+      kind: 'implement',
+      repo: 'acme/b',
+      item: { issue: 9 },
+    })
     expect(calls[0]).toMatchObject({
       args: ['issue', 'view', '9', '--json', 'state,labels'],
       repo: 'acme/b',
@@ -180,7 +184,7 @@ describe('isStillWanted', () => {
       await isStillWanted(gh, {
         kind: 'explore',
         repo: 'acme/b',
-        numbers: [3],
+        items: [{ issue: 3 }],
       })
       expect(calls[0]).toMatchObject({ repo: 'acme/b' })
       expect(calls[0].args).toEqual(
@@ -194,7 +198,7 @@ describe('isStillWanted', () => {
         await isStillWanted(gh, {
           kind: 'explore',
           repo: 'acme/a',
-          numbers: [3, 5],
+          items: [{ issue: 3 }, { issue: 5 }],
         }),
       ).toBe(true)
     })
@@ -205,13 +209,17 @@ describe('isStillWanted', () => {
         await isStillWanted(gh, {
           kind: 'explore',
           repo: 'acme/a',
-          numbers: [3, 5],
+          items: [{ issue: 3 }, { issue: 5 }],
         }),
       ).toBe(false)
     })
 
     it('is not wanted once one of its specs is parked or taken', async () => {
-      const spec = { kind: 'spec', repo: 'acme/a', numbers: [1, 2] } as const
+      const spec = {
+        kind: 'spec',
+        repo: 'acme/a',
+        items: [{ issue: 1 }, { issue: 2 }],
+      } as const
       expect(
         await isStillWanted(
           labelled(listed(1), listed(2, 'agent:blocked')).gh,

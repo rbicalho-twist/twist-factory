@@ -89,7 +89,7 @@ export const implementIssue = async (
   const ws = createWorkspace(deps.settings, deps.store, {
     repo: deps.repo.repo,
     kind: 'implement',
-    items: [issue],
+    items: [{ issue }],
     name: `implement-${issue}`,
     timeoutMinutes: IMPLEMENT_TIMEOUT_MINUTES,
   })

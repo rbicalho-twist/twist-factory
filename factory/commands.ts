@@ -1,6 +1,7 @@
 import { LABEL } from './labels'
 import {
   batchNumbers,
+  issueRefs,
   type Item,
   type Job,
   type QueuedJob,
@@ -101,15 +102,19 @@ const toJob = (
 ): Job | string => {
   switch (payload.kind) {
     case 'review':
-      return { kind: 'review', repo, number: payload.pr }
+      return { kind: 'review', repo, item: { pr: payload.pr } }
     case 'implement':
-      return { kind: 'implement', repo, number: payload.issue }
+      return { kind: 'implement', repo, item: { issue: payload.issue } }
     case 'explore':
       // The job lists its batch itself.
-      return { kind: 'explore', repo, numbers: [] }
+      return { kind: 'explore', repo, items: [] }
     case 'spec': {
       if (payload.issue === undefined) {
-        return { kind: 'spec', repo, numbers: batchNumbers('spec', specs) }
+        return {
+          kind: 'spec',
+          repo,
+          items: issueRefs(batchNumbers('spec', specs)),
+        }
       }
       const spec = payload.issue
       const item = specs.find(({ number }) => number === spec)
@@ -123,7 +128,7 @@ const toJob = (
           labels: item.labels.filter((label) => label !== LABEL.inProgress),
         },
       )
-      return problem ?? { kind: 'spec', repo, numbers: [spec] }
+      return problem ?? { kind: 'spec', repo, items: [{ issue: spec }] }
     }
   }
 }

@@ -5,7 +5,7 @@ import type { Clone } from './clone'
 import type { RepoConfig } from './repo-config'
 import type { Settings } from './settings'
 import { createLog, run, type Log } from './shell'
-import type { JobKind, JobStatus, Store } from './store/store'
+import type { ItemRef, JobKind, JobStatus, Store } from './store/store'
 
 // Each job gets two directories under the factory home:
 //
@@ -50,7 +50,7 @@ const slug = (text: string): string =>
 export type JobSpec = {
   readonly repo: string
   readonly kind: JobKind
-  readonly items: readonly number[]
+  readonly items: readonly ItemRef[]
   /** Names the job in its id, e.g. `implement-12`. */
   readonly name: string
   readonly timeoutMinutes: number

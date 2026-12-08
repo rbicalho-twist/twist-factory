@@ -32,6 +32,12 @@ export type RepoRecord = {
 
 export type JobKind = 'review' | 'implement' | 'explore' | 'spec'
 
+export type IssueRef = { readonly issue: number }
+export type PrRef = { readonly pr: number }
+
+/** One item a job works: an issue or a PR, never told apart by number alone. */
+export type ItemRef = IssueRef | PrRef
+
 export type JobStatus =
   'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'nothing-to-do'
 
@@ -40,8 +46,8 @@ export type JobRecord = {
   readonly id: string
   readonly repo: string
   readonly kind: JobKind
-  /** The issue or PR numbers the job works. */
-  readonly items: readonly number[]
+  /** The issues or PRs the job works. */
+  readonly items: readonly ItemRef[]
   readonly status: JobStatus
   readonly startedAt: string | null
   readonly finishedAt: string | null

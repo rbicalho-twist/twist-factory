@@ -2,6 +2,7 @@ import { LABEL } from './labels'
 import {
   batchNumbers,
   isBatchJob,
+  itemNumber,
   type Item,
   type Job,
   type RepoItems,
@@ -182,11 +183,17 @@ export const isStillWanted = async (gh: GhRun, job: Job): Promise<boolean> => {
     const wanting = new Set(
       batchNumbers(job.kind, await listOpen(gh, source, job.repo)),
     )
-    return job.numbers.every((number) => wanting.has(number))
+    return job.items.every(({ issue }) => wanting.has(issue))
   }
   const viewed = JSON.parse(
     await gh(
-      [source.list, 'view', String(job.number), '--json', 'state,labels'],
+      [
+        source.list,
+        'view',
+        String(itemNumber(job.item)),
+        '--json',
+        'state,labels',
+      ],
       {
         repo: job.repo,
       },

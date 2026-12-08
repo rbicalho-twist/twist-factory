@@ -109,7 +109,7 @@ export const buildSpecTicket = async (
   const ws = createWorkspace(deps.settings, deps.store, {
     repo: deps.repo.repo,
     kind: 'spec',
-    items: [queued.spec, queued.ticket],
+    items: [{ issue: queued.spec }, { issue: queued.ticket }],
     name: `spec-${queued.spec}-ticket-${queued.ticket}`,
     timeoutMinutes: SPEC_TICKET_TIMEOUT_MINUTES,
   })
