@@ -53,7 +53,8 @@ export type EventLevel = 'info' | 'warn' | 'error'
 
 export type EventRecord = {
   readonly id: number
-  readonly jobId: string
+  /** Null for the daemon's own events: ticks, sweeps, start and stop. */
+  readonly jobId: string | null
   readonly at: string
   readonly level: EventLevel
   readonly message: string

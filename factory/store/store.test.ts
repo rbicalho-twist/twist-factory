@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { openStore, SCHEMA_VERSION, type Store } from './store'
+import { MIGRATIONS, openStore, SCHEMA_VERSION, type Store } from './store'
 
 let dir: string
 let file: string
@@ -197,6 +197,58 @@ describe('jobs and events', () => {
     ).toEqual([
       ['info', 'Preparing the worktree'],
       ['error', 'npm ci failed'],
+    ])
+  })
+
+  it('records the daemon’s own events apart from any job’s', () => {
+    store.startJob({ id: 'a', repo: 'acme/web', kind: 'review', items: [1] })
+    store.recordEvent('a', 'info', 'Reviewing')
+    store.recordEvent(null, 'info', 'Tick: review acme/web#1')
+    store.recordEvent(null, 'warn', 'Tick failed: gh timed out')
+    expect(store.listEvents('a').map(({ message }) => message)).toEqual([
+      'Reviewing',
+    ])
+    expect(
+      store.listDaemonEvents().map(({ jobId, message }) => [jobId, message]),
+    ).toEqual([
+      [null, 'Tick failed: gh timed out'],
+      [null, 'Tick: review acme/web#1'],
+    ])
+    expect(store.listDaemonEvents({ limit: 1 })).toHaveLength(1)
+  })
+
+  it('parks the jobs a dead daemon left running as blocked', () => {
+    store.startJob({ id: 'a', repo: 'acme/web', kind: 'review', items: [1] })
+    store.startJob({ id: 'b', repo: 'acme/web', kind: 'implement', items: [2] })
+    store.finishJob('b', { status: 'succeeded', outcome: 'Opened #3' })
+    const parked = store.abandonRunningJobs('The factory stopped mid-run.')
+    expect(parked.map(({ id }) => id)).toEqual(['a'])
+    expect(store.getJob('a')).toMatchObject({
+      status: 'blocked',
+      outcome: 'The factory stopped mid-run.',
+    })
+    expect(store.getJob('a')!.finishedAt).not.toBeNull()
+    expect(store.getJob('b')).toMatchObject({ status: 'succeeded' })
+  })
+})
+
+describe('migrating a version 1 store', () => {
+  it('keeps its job events and lets the daemon record its own', () => {
+    store.close()
+    fs.rmSync(file)
+    const db = new DatabaseSync(file)
+    db.exec(MIGRATIONS[0])
+    db.exec('PRAGMA user_version = 1')
+    db.exec(
+      `INSERT INTO jobs (id, repo, kind, status, seq) VALUES ('a', 'acme/web', 'implement', 'running', 1);
+       INSERT INTO events (job_id, at, level, message) VALUES ('a', '2026-12-08T10:00:00Z', 'info', 'Old');`,
+    )
+    db.close()
+    store = openStore(file)
+    store.recordEvent(null, 'info', 'Started')
+    expect(store.listEvents('a').map(({ message }) => message)).toEqual(['Old'])
+    expect(store.listDaemonEvents().map(({ message }) => message)).toEqual([
+      'Started',
     ])
   })
 })

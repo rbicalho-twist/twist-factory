@@ -23,7 +23,7 @@ export type * from './types'
 // only writer of jobs and events; the dashboard may change a repo's state and
 // queue commands.
 
-const MIGRATIONS: readonly string[] = [
+export const MIGRATIONS: readonly string[] = [
   `
   CREATE TABLE repos (
     repo TEXT PRIMARY KEY COLLATE NOCASE,
@@ -72,6 +72,21 @@ const MIGRATIONS: readonly string[] = [
     consumed_at TEXT,
     result TEXT
   );
+  `,
+  // 2: the daemon's own events (ticks, sweeps, start and stop) have no job.
+  `
+  CREATE TABLE events_v2 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT REFERENCES jobs (id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+    message TEXT NOT NULL
+  );
+  INSERT INTO events_v2 (id, job_id, at, level, message)
+    SELECT id, job_id, at, level, message FROM events;
+  DROP TABLE events;
+  ALTER TABLE events_v2 RENAME TO events;
+  CREATE INDEX events_job ON events (job_id, id);
   `,
 ]
 
@@ -132,8 +147,17 @@ export type Store = {
     readonly repo?: string
     readonly limit?: number
   }) => JobRecord[]
-  recordEvent: (jobId: string, level: EventLevel, message: string) => void
+  /** Parks every job still `running` as blocked: the daemon that ran it is gone. Returns them. */
+  abandonRunningJobs: (outcome: string) => JobRecord[]
+  /** `jobId` null records one of the daemon's own events. */
+  recordEvent: (
+    jobId: string | null,
+    level: EventLevel,
+    message: string,
+  ) => void
   listEvents: (jobId: string) => EventRecord[]
+  /** The daemon's own events, newest first. */
+  listDaemonEvents: (filter?: { readonly limit?: number }) => EventRecord[]
   enqueueCommand: (command: NewCommand) => CommandRecord
   pendingCommands: () => CommandRecord[]
   consumeCommand: (id: number, result: string) => void
@@ -177,7 +201,7 @@ const toJob = (row: Row): JobRecord => ({
 
 const toEvent = (row: Row): EventRecord => ({
   id: Number(row.id),
-  jobId: String(row.job_id),
+  jobId: text(row.job_id),
   at: String(row.at),
   level: String(row.level) as EventLevel,
   message: String(row.message),
@@ -345,6 +369,17 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
         .map((row) => toJob(row as Row))
     },
 
+    abandonRunningJobs: (outcome) => {
+      const running = db
+        .prepare("SELECT * FROM jobs WHERE status = 'running' ORDER BY seq")
+        .all()
+        .map((row) => toJob(row as Row))
+      db.prepare(
+        "UPDATE jobs SET status = 'blocked', outcome = ?, finished_at = ? WHERE status = 'running'",
+      ).run(outcome, now())
+      return running
+    },
+
     recordEvent: (jobId, level, message) => {
       db.prepare(
         'INSERT INTO events (job_id, at, level, message) VALUES (?, ?, ?, ?)',
@@ -355,6 +390,14 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
       db
         .prepare('SELECT * FROM events WHERE job_id = ? ORDER BY id')
         .all(jobId)
+        .map((row) => toEvent(row as Row)),
+
+    listDaemonEvents: (filter = {}) =>
+      db
+        .prepare(
+          'SELECT * FROM events WHERE job_id IS NULL ORDER BY id DESC LIMIT ?',
+        )
+        .all(filter.limit ?? -1)
         .map((row) => toEvent(row as Row)),
 
     enqueueCommand: (command) => {

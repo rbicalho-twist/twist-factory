@@ -1,0 +1,251 @@
+import { spawn } from 'node:child_process'
+
+import { createGh, errorText, ghText } from './gh'
+import type { Deps } from './jobs/context'
+import { implementIssue } from './jobs/implement'
+import { reviewPullRequest } from './jobs/review'
+import { ensureLabels } from './labels'
+import { pickJob, type Job, type Selection } from './select'
+import type { Settings } from './settings'
+import { say, sleep } from './shell'
+import { isStillWanted, takeSnapshot, type Taken } from './snapshot'
+import type { EventLevel, RepoRecord, Store } from './store/store'
+import { sweepStale } from './sweep'
+import { pruneOldWorktrees } from './workspace'
+
+// The daemon: poll the labels across every active repo, run what they ask
+// for, poll again. It runs up to `concurrency` jobs at once (one by
+// default); every job has its own worktree, port, run dir and process
+// group, so more than one needs nothing else. After a job ends it polls at
+// once, and idles only when there was nothing to do.
+//
+// The registry is read afresh every tick, so a repo added, paused or
+// resumed with `factory repo` counts from the next one. Ticks that do
+// something are recorded in the store as daemon events (no job id); quiet
+// ones are not, or the store would fill with them.
+
+export type DaemonDeps = {
+  readonly settings: Settings
+  readonly store: Store
+  /** True once Ctrl-C or SIGTERM arrived. */
+  readonly stopping: () => boolean
+}
+
+/** Says it and records it as one of the daemon's own events. */
+export const note = (
+  store: Store,
+  message: string,
+  level: EventLevel = 'info',
+): void => {
+  say(message)
+  store.recordEvent(null, level, message)
+}
+
+export const describeJob = (job: Job): string =>
+  `${job.kind} ${job.repo}#${job.number}`
+
+const activeRepos = (store: Store): RepoRecord[] =>
+  store.listRepos().filter(({ state }) => state === 'active')
+
+/**
+ * Creates any missing factory labels in each active repo not yet in
+ * `prepared`, and adds it there. Run at startup and every tick, so a repo
+ * registered while the daemon runs is ready for collaborators straight away.
+ */
+export const ensureRepoLabels = async (
+  store: Store,
+  prepared: Set<string>,
+): Promise<void> => {
+  for (const { repo } of activeRepos(store)) {
+    if (prepared.has(repo.toLowerCase())) continue
+    try {
+      const created = await ensureLabels(createGh(repo))
+      if (created.length > 0) {
+        note(store, `Created labels in ${repo}: ${created.join(', ')}`)
+      }
+      prepared.add(repo.toLowerCase())
+    } catch (error) {
+      note(
+        store,
+        `Could not check the labels in ${repo}: ${errorText(error)}`,
+        'warn',
+      )
+    }
+  }
+}
+
+/**
+ * At startup, before any job: whatever a dead daemon left in progress is
+ * parked as blocked, on GitHub and in the store. Never retried on its own.
+ */
+export const sweepRepos = async (store: Store): Promise<void> => {
+  for (const job of store.abandonRunningJobs(
+    'Stopped: the factory died while this job ran.',
+  )) {
+    note(store, `Marked job ${job.id} blocked: the factory died while it ran.`)
+  }
+  // Paused repos too: a job may have died in one just before it was paused.
+  const reachable = store
+    .listRepos()
+    .filter(({ state }) => state !== 'disabled')
+  for (const { repo } of reachable) {
+    try {
+      const swept = await sweepStale(createGh(repo))
+      if (swept > 0) {
+        note(
+          store,
+          `Parked ${swept} item(s) in ${repo} that a dead factory left in progress.`,
+          'warn',
+        )
+      }
+    } catch (error) {
+      note(
+        store,
+        `Could not sweep ${repo} for stale items: ${errorText(error)}`,
+        'warn',
+      )
+    }
+  }
+}
+
+const dispatch = (deps: Deps, job: Job): Promise<boolean> =>
+  job.kind === 'review'
+    ? reviewPullRequest(deps, job.number)
+    : implementIssue(deps, job.number)
+
+/** Runs one job, keeping the Mac awake while it does. Returns whether it succeeded. */
+export const runJob = async (
+  base: DaemonDeps,
+  repo: RepoRecord,
+  job: Job,
+): Promise<boolean> => {
+  const awake = spawn('caffeinate', ['-i', '-w', String(process.pid)], {
+    stdio: 'ignore',
+  })
+  awake.on('error', () => undefined)
+  try {
+    return await dispatch({ ...base, repo, gh: createGh(repo.repo) }, job)
+  } finally {
+    awake.kill()
+  }
+}
+
+type Running = { readonly job: Job; readonly done: Promise<void> }
+
+const jobKey = (job: Job): string =>
+  `${job.repo.toLowerCase()}#${job.kind}#${job.number}`
+
+/** Polls the labels and runs what they ask for until Ctrl-C. Waits for running jobs to clean up before it returns. */
+export const watch = async (
+  deps: DaemonDeps,
+  /** Repos whose labels startup already ensured. */
+  prepared = new Set<string>(),
+): Promise<void> => {
+  const { settings, store } = deps
+  const running = new Map<string, Running>()
+  let cursor: string | undefined
+
+  const start = (repo: RepoRecord, job: Job) => {
+    note(store, `Starting: ${describeJob(job)}`)
+    const done = runJob(deps, repo, job)
+      .then((succeeded) =>
+        note(
+          store,
+          `Finished: ${describeJob(job)} ${succeeded ? 'succeeded' : 'did not succeed'}.`,
+        ),
+      )
+      .catch((error: unknown) =>
+        note(
+          store,
+          `${describeJob(job)} failed before it could clean up: ${errorText(error)}`,
+          'error',
+        ),
+      )
+      .finally(() => running.delete(jobKey(job)))
+    running.set(jobKey(job), { job, done })
+  }
+
+  const tick = async (): Promise<void> => {
+    await ensureRepoLabels(store, prepared)
+    await pruneOldWorktrees(settings)
+    const repos = store.listRepos()
+    const names = repos
+      .filter(({ state }) => state === 'active')
+      .map(({ repo }) => repo)
+    let taken: Taken = await takeSnapshot(ghText, names)
+    if (taken.searchError !== undefined) {
+      note(
+        store,
+        `The label search failed, so each repo was listed instead: ${errorText(taken.searchError)}`,
+        'warn',
+      )
+    }
+    while (running.size < settings.concurrency && !deps.stopping()) {
+      const selection: Selection = {
+        repos,
+        snapshot: taken.snapshot,
+        cursor,
+        busy: [...running.values()].map(({ job }) => job),
+      }
+      const { job, cursor: next } = pickJob(selection)
+      if (!job) return
+      // A view that fails (the item was deleted or moved) counts as stale too:
+      // the listing will not return it, so the tick does not fail on it again.
+      const wanted =
+        taken.source !== 'search' ||
+        (await isStillWanted(ghText, job).catch((error: unknown) => {
+          note(
+            store,
+            `Could not view ${describeJob(job)}: ${errorText(error)}`,
+            'warn',
+          )
+          return false
+        }))
+      if (!wanted) {
+        note(
+          store,
+          `The label search looks stale: ${describeJob(job)} no longer wants a job. Listing each repo instead.`,
+          'warn',
+        )
+        taken = await takeSnapshot(ghText, names, { search: false })
+        continue
+      }
+      cursor = next
+      const repo = repos.find((entry) => entry.repo === job.repo)
+      if (repo) start(repo, job)
+    }
+  }
+
+  const idle = async (wait: { over: boolean }): Promise<void> => {
+    const until = Date.now() + settings.intervalMs
+    while (!wait.over && !deps.stopping() && Date.now() < until) {
+      await sleep(500)
+    }
+  }
+
+  note(
+    store,
+    `Watching ${activeRepos(store).length} active repo(s) every ${settings.intervalMs / 1000}s, up to ${settings.concurrency} job(s) at once. Ctrl-C to stop.`,
+  )
+  while (!deps.stopping()) {
+    try {
+      await tick()
+    } catch (error) {
+      if (!deps.stopping()) {
+        note(store, `Tick failed: ${errorText(error)}`, 'warn')
+      }
+    }
+    if (deps.stopping()) break
+    // Poll again as soon as a job ends; with a free slot, also after the interval.
+    const wait = { over: false }
+    const waits = [...running.values()].map(({ done }) => done)
+    if (running.size < settings.concurrency) waits.push(idle(wait))
+    await Promise.race(waits)
+    wait.over = true
+  }
+  if (running.size > 0) {
+    say(`Waiting for ${running.size} job(s) to clean up.`)
+    await Promise.allSettled([...running.values()].map(({ done }) => done))
+  }
+  note(store, 'Stopped watching.')
+}

@@ -4,7 +4,8 @@ import * as path from 'node:path'
 import { run, type Log } from './shell'
 
 // A thin wrapper over the `gh` CLI, with your own `gh auth login`. Every call
-// names the repo through GH_REPO, so `gh` never guesses it from the remotes.
+// about one repo names it through GH_REPO, so `gh` never guesses it from the
+// remotes; only cross-repo calls such as `gh search` run without it.
 
 export type Target = {
   readonly kind: 'issue' | 'pr'
@@ -55,15 +56,29 @@ export const attachFlags = (dir: string, prefix = ''): string[] => {
     .flatMap((name) => ['--attach', path.join(dir, name)])
 }
 
-export const createGh = (repo: string): Gh => {
+/** Runs `gh` with your login. With a repo, every command is pointed at it. */
+export const ghText = async (
+  args: readonly string[],
+  options: { readonly repo?: string; readonly input?: string } = {},
+): Promise<string> => {
   const env = {
     ...process.env,
-    GH_REPO: repo,
+    ...(options.repo ? { GH_REPO: options.repo } : {}),
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
   }
-  const text = async (args: readonly string[], input?: string) =>
-    (await run('gh', args, { env, input, timeoutMs: GH_TIMEOUT_MS })).stdout
+  return (
+    await run('gh', args, {
+      env,
+      input: options.input,
+      timeoutMs: GH_TIMEOUT_MS,
+    })
+  ).stdout
+}
+
+export const createGh = (repo: string): Gh => {
+  const text = (args: readonly string[], input?: string) =>
+    ghText(args, { repo, input })
   const labels = async (target: Target, change: LabelChange) => {
     const id = String(target.number)
     for (const label of change.remove ?? []) {

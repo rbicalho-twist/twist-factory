@@ -19,6 +19,8 @@ export type Settings = {
   /** The twist-factory checkout. Agent scripts, prompts, skills and docs come from here. */
   readonly root: string
   readonly intervalMs: number
+  /** `FACTORY_CONCURRENCY`, default 1: how many jobs the daemon runs at once. */
+  readonly concurrency: number
   readonly hostname: string
   readonly dbFile: string
   readonly logFile: string
@@ -27,6 +29,11 @@ export type Settings = {
 export const parseInterval = (raw: string | undefined): number => {
   const seconds = Number.parseInt(raw ?? '', 10)
   return (Number.isFinite(seconds) && seconds > 0 ? seconds : 30) * 1000
+}
+
+export const parseConcurrency = (raw: string | undefined): number => {
+  const jobs = Number.parseInt(raw ?? '', 10)
+  return Number.isFinite(jobs) && jobs > 0 ? jobs : 1
 }
 
 export const expandHome = (dir: string): string =>
@@ -42,6 +49,7 @@ export const loadSettings = (
     home,
     root: path.resolve(import.meta.dirname, '..'),
     intervalMs: parseInterval(env.FACTORY_INTERVAL),
+    concurrency: parseConcurrency(env.FACTORY_CONCURRENCY),
     hostname: os.hostname(),
     dbFile: path.join(home, 'factory.db'),
     logFile: path.join(home, 'factory.log'),
