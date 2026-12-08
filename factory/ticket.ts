@@ -52,12 +52,6 @@ export const renderTicket = (issue: Issue): string => {
   return `${head}\n\n## Comments\n${rendered}`
 }
 
-/** The issue a pull request closes, from the first `Closes #n` in its body. */
-export const closedIssue = (prBody: string): number | null => {
-  const match = prBody.match(/\b(?:closes|fixes|resolves) #([0-9]+)/iu)
-  return match ? Number.parseInt(match[1], 10) : null
-}
-
 type LocalTicket = Pick<IssueRecord, 'id' | 'title' | 'description'>
 
 /**

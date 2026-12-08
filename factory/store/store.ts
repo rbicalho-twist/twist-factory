@@ -296,6 +296,8 @@ export type Store = {
   /** Every issue in `status`, whatever its repo's state, oldest first. */
   listIssuesInStatus: (status: IssueStatus) => IssueRecord[]
   setIssuePr: (id: number, prNumber: number) => void
+  /** The issue PR `prNumber` in `repo` was opened for. The newest, should two claim it. */
+  findIssueByPr: (repo: string, prNumber: number) => IssueRecord | undefined
   /** Files the children `queued`, in the spec's repo, all or none. Returns them in the order given. */
   createSpecChildren: (
     specId: number,
@@ -710,6 +712,15 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
         .prepare('UPDATE issues SET pr_number = ?, updated_at = ? WHERE id = ?')
         .run(prNumber, now(), id)
       if (Number(changes) === 0) mustGetIssue(id)
+    },
+
+    findIssueByPr: (repo, prNumber) => {
+      const row = db
+        .prepare(
+          'SELECT * FROM issues WHERE repo = ? AND pr_number = ? ORDER BY id DESC LIMIT 1',
+        )
+        .get(repo, prNumber)
+      return row ? toIssue(row as Row) : undefined
     },
 
     createSpecChildren: (specId, children) => {

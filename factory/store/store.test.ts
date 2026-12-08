@@ -538,6 +538,17 @@ describe('issues', () => {
     expect(() => store.setIssuePr(9, 17)).toThrow(/LOC-9 does not exist/)
   })
 
+  it('finds the issue a PR was opened for, in that repo only', () => {
+    store.addRepo({ repo: 'acme/api' })
+    const web = fileIssue('In web')
+    const api = fileIssue('In api', 'acme/api')
+    store.setIssuePr(web.id, 17)
+    store.setIssuePr(api.id, 17)
+    expect(store.findIssueByPr('Acme/Web', 17)?.id).toBe(web.id)
+    expect(store.findIssueByPr('acme/api', 17)?.id).toBe(api.id)
+    expect(store.findIssueByPr('acme/web', 18)).toBeUndefined()
+  })
+
   it('lists the in-review issues of a repo', () => {
     store.addRepo({ repo: 'acme/api' })
     const reviewed = fileIssue('In review')

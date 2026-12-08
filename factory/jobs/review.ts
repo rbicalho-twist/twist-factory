@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import { fetchRefs } from '../clone'
 import { attachFlags, attempt, errorText } from '../gh'
 import { LABEL } from '../labels'
-import { closedIssue, renderTicket, type Issue } from '../ticket'
+import { renderLocalTicket } from '../ticket'
 import {
   cleanUpWorktree,
   createWorkspace,
@@ -28,16 +28,15 @@ import { pushBranch } from './ship'
 
 // `agent:review` on a pull request. Memory-less on purpose: the reviewer
 // starts from a cold worktree and three primary sources (the diff, the
-// repo's standards and the ticket the PR closes) and nothing from the run
-// that built it. It fixes what it can as commits, leaves the rest as inline
-// comments, posts a verdict, and marks the PR ready. The trigger label comes
-// off first, so putting it back on is how you retry.
+// repo's standards and the ticket the PR was opened for) and nothing from
+// the run that built it. It fixes what it can as commits, leaves the rest as
+// inline comments, posts a verdict, and marks the PR ready. The trigger label
+// comes off first, so putting it back on is how you retry.
 
 export const REVIEW_TIMEOUT_MINUTES = 45
 
 type PrInfo = {
   readonly title: string
-  readonly body: string
   readonly headRefName: string
   readonly headRefOid: string
   readonly baseRefName: string
@@ -52,21 +51,17 @@ type Review = {
   fallbackUrl?: string
 }
 
-/** The ticket the PR closes, with comments from people with write access only. */
-const writeSpec = async (deps: Deps, ws: Workspace, body: string) => {
-  const issue = closedIssue(body)
+/**
+ * The ticket the PR was opened for: the store's issue that recorded this PR
+ * number in this repo. The PR body is not read, so an edited body cannot
+ * point the reviewer at another ticket.
+ */
+const writeSpec = (deps: Deps, ws: Workspace, pr: number) => {
+  const issue = deps.store.findIssueByPr(deps.repo.repo, pr)
   const spec =
-    issue === null
-      ? 'No spec available: this PR does not say which ticket it closes.'
-      : renderTicket(
-          await deps.gh.json<Issue>([
-            'issue',
-            'view',
-            String(issue),
-            '--json',
-            'number,title,body,comments',
-          ]),
-        )
+    issue === undefined
+      ? 'No spec available: the factory did not open this PR for one of its issues.'
+      : renderLocalTicket(issue, deps.store.listActivity(issue.id))
   writeRunFile(ws, 'review-spec.md', spec)
 }
 
@@ -128,14 +123,14 @@ const runReview = async (deps: Deps, ws: Workspace, job: Review) => {
     'view',
     String(job.pr),
     '--json',
-    'title,body,headRefName,headRefOid,baseRefName,isCrossRepository',
+    'title,headRefName,headRefOid,baseRefName,isCrossRepository',
   ])
   job.info = info
   // Reviewing a stranger's code with your credentials is how a factory gets robbed.
   if (info.isCrossRepository) {
     throw new Error('The factory does not review pull requests from forks.')
   }
-  await writeSpec(deps, ws, info.body)
+  writeSpec(deps, ws, job.pr)
   stopIfStopping(deps)
   const { clone, config } = await prepareRepo(deps, ws)
   stopIfStopping(deps)

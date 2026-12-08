@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import type { ActivityKind, ActivityRecord } from './store/types'
 import {
-  closedIssue,
   renderLocalTicket,
   renderTicket,
   STATUS_MARKER,
@@ -46,18 +45,6 @@ describe('renderTicket', () => {
       comments: [comment('owner', 'OWNER', `Building ${STATUS_MARKER}`)],
     })
     expect(rendered).toBe('# T\n\nB')
-  })
-})
-
-describe('closedIssue', () => {
-  it('finds the first issue the body closes, in any case and verb', () => {
-    expect(closedIssue('Stuff\n\nCloses #12. Part of #3')).toBe(12)
-    expect(closedIssue('fixes #4 and resolves #5')).toBe(4)
-    expect(closedIssue('RESOLVES #9')).toBe(9)
-  })
-
-  it('is null when the body closes nothing', () => {
-    expect(closedIssue('Related to #12')).toBeNull()
   })
 })
 
@@ -126,6 +113,6 @@ describe('ticketFooter', () => {
 
   it('closes no issue', () => {
     const footer = ticketFooter({ id: 7, title: 'T', description: 'B' })
-    expect(closedIssue(footer.join('\n'))).toBeNull()
+    expect(footer.join('\n')).not.toMatch(/\b(?:closes|fixes|resolves) #\d/iu)
   })
 })

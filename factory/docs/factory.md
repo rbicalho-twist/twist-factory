@@ -104,11 +104,11 @@ repo instead.
 Collaborators drive the factory with labels. Any person with write access to
 a repo can.
 
-| Label on                       | Job                                                                                                                                                                                                                                      |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR closes. Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
-| `agent:explore`, any issue     | Explores every open issue carrying it as one batch. The agent returns a plan; the factory checks it, then posts findings, closes duplicates and moves each issue to `agent:implement` or `needs-a-human`.                                |
-| `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                            |
+| Label on                       | Job                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR was opened for, found in the store by PR number (none for a PR the factory did not open). Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
+| `agent:explore`, any issue     | Explores every open issue carrying it as one batch. The agent returns a plan; the factory checks it, then posts findings, closes duplicates and moves each issue to `agent:implement` or `needs-a-human`.                                                                                                                  |
+| `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                                                                                                              |
 
 Implement work is not a label: it is every `ready` issue in the factory's
 store, filed from the dashboard and shown as `LOC-<id>`. The implement job
@@ -121,6 +121,11 @@ it to `blocked`, with an `error` activity entry giving the job id, the
 reason, the log tail and how to retry: set the issue back to `ready` on the
 dashboard. Issues a dead daemon left `in-progress` are moved to `blocked`
 the same way at startup.
+
+Each tick the daemon checks the PRs of `in-review` issues, with one `gh pr
+list` per repo that has any. A merged PR moves its issue to `done`. One
+closed without merging moves it to `needs-human`, with a `status` activity
+entry saying so. An open PR leaves it in review.
 
 Jobs run in this order of priority across all repos: review, then implement,
 then explore, then spec. Within one level the repos take turns, so a busy
