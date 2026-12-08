@@ -12,6 +12,7 @@ import {
   parseIssueId,
   SCHEMA_VERSION,
   type IssueStatus,
+  type NewJob,
   type Store,
 } from './store'
 
@@ -211,6 +212,34 @@ describe('jobs and events', () => {
       'a',
     ])
     expect(store.listJobs({ limit: 1 }).map(({ id }) => id)).toEqual(['c'])
+  })
+
+  it('lists the jobs that worked an issue, newest first, never a PR of the same number', () => {
+    const start = (id: string, items: NewJob['items']) =>
+      store.startJob({ id, repo: 'acme/web', kind: 'implement', items })
+    start('first', [{ issue: 17 }])
+    start('pr', [{ pr: 17 }])
+    start('batch', [{ issue: 3 }, { issue: 17 }])
+    start('other', [{ issue: 4 }])
+    expect(store.listIssueJobs(17).map(({ id }) => id)).toEqual([
+      'batch',
+      'first',
+    ])
+    expect(store.listIssueJobs(99)).toEqual([])
+  })
+
+  it('finds the latest job of each issue asked about', () => {
+    const start = (id: string, items: NewJob['items']) =>
+      store.startJob({ id, repo: 'acme/web', kind: 'implement', items })
+    start('one', [{ issue: 1 }])
+    start('two', [{ issue: 1 }, { issue: 2 }])
+    start('pr', [{ pr: 3 }])
+    start('three', [{ issue: 3 }])
+    const latest = store.latestIssueJobs([1, 2, 5])
+    expect(
+      Object.fromEntries([...latest].map(([issue, job]) => [issue, job.id])),
+    ).toEqual({ 1: 'two', 2: 'two' })
+    expect(store.latestIssueJobs([]).size).toBe(0)
   })
 
   it('records a job’s events in order', () => {

@@ -1,12 +1,41 @@
 // Shapes the dashboard's route handlers send. Client code imports these
 // types only.
 
-import type { RepoState } from '../../factory/store/types'
+import type {
+  ActivityRecord,
+  BoardColumn,
+  IssueRecord,
+  JobRecord,
+  RepoState,
+} from '../../factory/store/types'
 
 /** A repo the operator can file an issue for: active or paused. */
 export type SelectableRepo = {
   readonly repo: string
   readonly state: Exclude<RepoState, 'disabled'>
+}
+
+/** A registered repo the board can be filtered by, whatever its state. */
+export type RepoOption = {
+  readonly repo: string
+  readonly state: RepoState
+}
+
+/** A card on the board: the issue and the newest job that worked it. */
+export type BoardCard = {
+  readonly issue: IssueRecord
+  readonly latestJob: JobRecord | null
+}
+
+export type BoardView = { readonly [C in BoardColumn]: readonly BoardCard[] }
+
+/** Everything the side sheet shows about one issue. */
+export type IssueDetail = {
+  readonly issue: IssueRecord
+  /** Oldest first. */
+  readonly activity: readonly ActivityRecord[]
+  /** Newest first. */
+  readonly jobs: readonly JobRecord[]
 }
 
 export type ApiError = { readonly error: string }

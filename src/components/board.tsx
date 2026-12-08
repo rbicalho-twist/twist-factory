@@ -1,39 +1,146 @@
 'use client'
 
+import { useState } from 'react'
+
 import { useQuery } from '@tanstack/react-query'
 
+import { IssueSheet } from '@/components/issue-sheet'
+import { JobStatusLink } from '@/components/job-status'
+import { PrLink } from '@/components/pr-link'
+import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import type { BoardCard, BoardView, RepoOption } from '@/server/api'
 import { fetchJson } from '@/utils/fetch-json'
+import { BOARD_QUERY_KEY, POLL_MS } from '@/utils/query-keys'
 import {
   BOARD_COLUMNS,
   COLUMN_TITLES,
   formatIssueId,
 } from '../../factory/store/issues'
-import type { Board as BoardData, IssueRecord } from '../../factory/store/types'
 
-const BOARD_QUERY_KEY = ['board'] as const
+const ALL_REPOS = '__all__'
 
-const POLL_MS = 5000
+const boardUrl = (repo: string | null, allDone: boolean): string => {
+  const params = new URLSearchParams()
+  if (repo) params.set('repo', repo)
+  if (allDone) params.set('done', 'all')
+  const query = params.toString()
+  return query ? `/api/board?${query}` : '/api/board'
+}
 
-const IssueCard = ({ issue }: { issue: IssueRecord }) => (
-  <Card size="sm" className="gap-1 px-3 py-3">
+const IssueCard = ({
+  card: { issue, latestJob },
+  onOpen,
+}: {
+  card: BoardCard
+  onOpen: (id: number) => void
+}) => (
+  <Card
+    size="sm"
+    role="button"
+    tabIndex={0}
+    onClick={() => onOpen(issue.id)}
+    onKeyDown={(event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        onOpen(issue.id)
+      }
+    }}
+    className="hover:ring-foreground/20 focus-visible:ring-ring cursor-pointer gap-1.5 px-3 py-3 outline-none focus-visible:ring-2"
+  >
     <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
       <span className="font-mono">{formatIssueId(issue.id)}</span>
       <span className="truncate">{issue.repo}</span>
     </div>
     <p className="leading-snug font-medium">{issue.title}</p>
+    <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+      <Badge variant="outline">{issue.status}</Badge>
+      {issue.prNumber !== null && (
+        <PrLink repo={issue.repo} prNumber={issue.prNumber} />
+      )}
+      {latestJob && <JobStatusLink job={latestJob} />}
+    </div>
   </Card>
 )
 
+const BoardFilters = ({
+  repo,
+  onRepoChange,
+  allDone,
+  onAllDoneChange,
+}: {
+  repo: string | null
+  onRepoChange: (repo: string | null) => void
+  allDone: boolean
+  onAllDoneChange: (allDone: boolean) => void
+}) => {
+  const repos = useQuery({
+    queryKey: ['repos', 'all'],
+    queryFn: () => fetchJson<RepoOption[]>('/api/repos?all'),
+  })
+  const items = [
+    { value: ALL_REPOS, label: 'All repos' },
+    ...(repos.data ?? []).map(({ repo: name, state }) => ({
+      value: name,
+      label: state === 'active' ? name : `${name} (${state})`,
+    })),
+  ]
+  return (
+    <div className="flex flex-wrap items-center gap-4">
+      <Select
+        items={items}
+        value={repo ?? ALL_REPOS}
+        onValueChange={(value) =>
+          onRepoChange(value === ALL_REPOS || !value ? null : value)
+        }
+      >
+        <SelectTrigger aria-label="Filter by repo" className="min-w-48">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {items.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Label className="text-muted-foreground font-normal">
+        <Switch checked={allDone} onCheckedChange={onAllDoneChange} />
+        {allDone ? 'All of Done' : 'Done: last 7 days'}
+      </Label>
+    </div>
+  )
+}
+
 const Board = () => {
+  const [repo, setRepo] = useState<string | null>(null)
+  const [allDone, setAllDone] = useState(false)
+  const [openIssue, setOpenIssue] = useState<number | null>(null)
+
   const { data, error } = useQuery({
-    queryKey: BOARD_QUERY_KEY,
-    queryFn: () => fetchJson<BoardData>('/api/board'),
+    queryKey: [...BOARD_QUERY_KEY, repo, allDone],
+    queryFn: () => fetchJson<BoardView>(boardUrl(repo, allDone)),
     refetchInterval: POLL_MS,
   })
 
   return (
     <div className="space-y-3">
+      <BoardFilters
+        repo={repo}
+        onRepoChange={setRepo}
+        allDone={allDone}
+        onAllDoneChange={setAllDone}
+      />
       {error && (
         <p className="text-destructive text-sm">
           Couldn’t load the board: {error.message}
@@ -41,7 +148,7 @@ const Board = () => {
       )}
       <div className="grid gap-4 md:grid-cols-5">
         {BOARD_COLUMNS.map((column) => {
-          const issues = data?.[column] ?? []
+          const cards = data?.[column] ?? []
           return (
             <section
               key={column}
@@ -51,18 +158,27 @@ const Board = () => {
               <h2 className="flex items-center justify-between px-1 text-sm font-semibold">
                 {COLUMN_TITLES[column]}
                 <span className="text-muted-foreground font-normal">
-                  {issues.length}
+                  {cards.length}
                 </span>
               </h2>
-              {issues.map((issue) => (
-                <IssueCard key={issue.id} issue={issue} />
+              {cards.map((card) => (
+                <IssueCard
+                  key={card.issue.id}
+                  card={card}
+                  onOpen={setOpenIssue}
+                />
               ))}
             </section>
           )
         })}
       </div>
+      <IssueSheet
+        issueId={openIssue}
+        onOpenIssue={setOpenIssue}
+        onClose={() => setOpenIssue(null)}
+      />
     </div>
   )
 }
 
-export { Board, BOARD_QUERY_KEY }
+export { Board }

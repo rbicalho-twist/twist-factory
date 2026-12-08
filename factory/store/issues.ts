@@ -1,4 +1,9 @@
-import type { BoardColumn, IssueRecord, IssueStatus } from './types'
+import type {
+  BoardColumn,
+  IssueRecord,
+  IssueStatus,
+  RunJobPayload,
+} from './types'
 
 // Facts about issues that need no database: statuses, board columns and
 // `LOC-` ids. Pure, so the dashboard's client code can import them.
@@ -103,3 +108,27 @@ export const specProblem = (
   id: number,
   issue: IssueRecord | undefined,
 ): string | null => waitingProblem(repo, id, issue, 'spec', 'work it as a spec')
+
+/**
+ * The `run-job` payload that works the issue now, or why there is none: a
+ * `ready` issue is implemented, a spec or a queued spec child moves its spec
+ * on, and an `explore` issue runs its repo's explore batch.
+ */
+export const runNowPayload = (issue: IssueRecord): RunJobPayload | string => {
+  switch (issue.status) {
+    case 'ready':
+      return { kind: 'implement', issue: issue.id }
+    case 'spec':
+      return { kind: 'spec', issue: issue.id }
+    case 'queued':
+      return issue.parentId === null
+        ? `${formatIssueId(issue.id)} is \`queued\` but belongs to no spec.`
+        : { kind: 'spec', issue: issue.parentId }
+    case 'explore':
+      return { kind: 'explore' }
+    case 'in-progress':
+      return `${formatIssueId(issue.id)} is already in progress.`
+    default:
+      return `${formatIssueId(issue.id)} is \`${issue.status}\`. Set it to \`ready\`, \`explore\` or \`spec\` to run a job on it.`
+  }
+}

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { ApiError } from '@/server/api'
+import { fail, messageOf, parseBody } from '@/server/respond'
 import { getStore } from '@/server/store'
 
 export const dynamic = 'force-dynamic'
@@ -11,18 +11,13 @@ const NewIssueBody = z.object({
   description: z.string().trim(),
 })
 
-const fail = (status: number, error: string) =>
-  Response.json({ error } satisfies ApiError, { status })
-
 /** Files a new issue, always `ready`. */
 export const POST = async (request: Request) => {
-  const parsed = NewIssueBody.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) {
-    return fail(400, parsed.error.issues[0]?.message ?? 'Invalid issue.')
-  }
+  const issue = await parseBody(request, NewIssueBody, 'Invalid issue.')
+  if (issue instanceof Response) return issue
   try {
-    return Response.json(getStore().createIssue(parsed.data), { status: 201 })
+    return Response.json(getStore().createIssue(issue), { status: 201 })
   } catch (error) {
-    return fail(400, error instanceof Error ? error.message : String(error))
+    return fail(400, messageOf(error))
   }
 }

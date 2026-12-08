@@ -262,6 +262,10 @@ export type Store = {
     readonly repo?: string
     readonly limit?: number
   }) => JobRecord[]
+  /** The jobs that worked the issue, newest first. */
+  listIssueJobs: (issueId: number) => JobRecord[]
+  /** The newest job of each issue asked about. Issues no job worked are left out. */
+  latestIssueJobs: (issueIds: readonly number[]) => Map<number, JobRecord>
   /** Parks every job still `running` as blocked: the daemon that ran it is gone. Returns them. */
   abandonRunningJobs: (outcome: string) => JobRecord[]
   /** `jobId` null records one of the daemon's own events. */
@@ -570,6 +574,35 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
         .prepare(`SELECT * FROM jobs ${where} ORDER BY seq DESC LIMIT ?`)
         .all(...params, filter.limit ?? -1)
         .map((row) => toJob(row as Row))
+    },
+
+    listIssueJobs: (issueId) =>
+      db
+        .prepare(
+          `SELECT * FROM jobs j WHERE EXISTS (
+             SELECT 1 FROM json_each(j.items) e
+             WHERE json_extract(e.value, '$.issue') = ?
+           ) ORDER BY seq DESC`,
+        )
+        .all(issueId)
+        .map((row) => toJob(row as Row)),
+
+    latestIssueJobs: (issueIds) => {
+      const latest = new Map<number, JobRecord>()
+      if (issueIds.length === 0) return latest
+      const rows = db
+        .prepare(
+          `SELECT json_extract(e.value, '$.issue') AS item_issue, j.*
+           FROM jobs j, json_each(j.items) e
+           WHERE json_extract(e.value, '$.issue') IN (${issueIds.map(() => '?').join(', ')})
+           ORDER BY j.seq DESC`,
+        )
+        .all(...issueIds)
+      for (const row of rows) {
+        const issueId = Number((row as Row).item_issue)
+        if (!latest.has(issueId)) latest.set(issueId, toJob(row as Row))
+      }
+      return latest
     },
 
     abandonRunningJobs: (outcome) => {

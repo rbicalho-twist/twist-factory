@@ -5,7 +5,6 @@ import { useState } from 'react'
 import { PlusIcon } from '@phosphor-icons/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { BOARD_QUERY_KEY } from '@/components/board'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -28,6 +27,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import type { SelectableRepo } from '@/server/api'
 import { fetchJson } from '@/utils/fetch-json'
+import { BOARD_QUERY_KEY } from '@/utils/query-keys'
 import type { IssueRecord } from '../../factory/store/types'
 
 const repoLabel = ({ repo, state }: SelectableRepo) =>
