@@ -43,6 +43,8 @@ let store: Store
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-commands-'))
   store = openStore(path.join(dir, 'factory.db'))
+  store.addRepo({ repo: 'Acme/Web' })
+  store.addRepo({ repo: 'acme/api' })
 })
 
 afterEach(() => {
@@ -54,12 +56,17 @@ const enqueue = (name: string, payload: RunJobPayload | unknown) =>
   store.enqueueCommand({ kind: 'run-job', repo: name, payload })
 
 const triage = (found: Snapshot = snapshot({})) =>
-  triageCommands(store.pendingCommands(), repos, found)
+  triageCommands(store.pendingCommands(), repos, found, store.getIssue)
+
+/** A `ready` issue in the store. Returns its id. */
+const fileIssue = (name: string, title = 'Fix it'): number =>
+  store.createIssue({ repo: name, title, description: '' }).id
 
 describe('triageCommands', () => {
   it('turns queued run-job commands into jobs for the repo as registered, oldest first', () => {
     const review = enqueue('acme/web', { kind: 'review', pr: 7 })
-    const implement = enqueue('acme/api', { kind: 'implement', issue: 3 })
+    const issue = fileIssue('acme/api')
+    const implement = enqueue('acme/api', { kind: 'implement', issue })
     const explore = enqueue('acme/web', { kind: 'explore' })
     expect(triage()).toEqual({
       queued: [
@@ -69,7 +76,7 @@ describe('triageCommands', () => {
         },
         {
           commandId: implement.id,
-          job: { kind: 'implement', repo: 'acme/api', item: { issue: 3 } },
+          job: { kind: 'implement', repo: 'acme/api', item: { issue } },
         },
         {
           commandId: explore.id,
@@ -138,6 +145,30 @@ describe('triageCommands', () => {
     ])
   })
 
+  it('rejects an implement command for a local issue the daemon would not build, with the reason', () => {
+    const elsewhere = fileIssue('acme/api')
+    const parked = fileIssue('acme/web')
+    const building = fileIssue('acme/web')
+    store.setIssueStatus(parked, 'ready', 'hold')
+    store.setIssueStatus(building, 'ready', 'in-progress')
+    const commands = [
+      enqueue('acme/web', { kind: 'implement', issue: 99 }),
+      enqueue('acme/web', { kind: 'implement', issue: elsewhere }),
+      enqueue('acme/web', { kind: 'implement', issue: parked }),
+      enqueue('acme/web', { kind: 'implement', issue: building }),
+    ]
+    const { queued, rejected } = triage()
+    expect(queued).toEqual([])
+    expect(rejected).toEqual(
+      [
+        'LOC-99 does not exist.',
+        `LOC-${elsewhere} is in acme/api, not Acme/Web.`,
+        `LOC-${parked} is \`hold\`, not \`ready\`. Set it to \`ready\` on the dashboard to build it.`,
+        `LOC-${building} is already in progress.`,
+      ].map((reason, index) => ({ commandId: commands[index].id, reason })),
+    )
+  })
+
   it('rejects commands for unknown, paused and disabled repos', () => {
     const unknown = enqueue('acme/gone', { kind: 'explore' })
     const paused = enqueue('acme/paused', { kind: 'explore' })
@@ -192,7 +223,10 @@ describe('pickJob with queued commands', () => {
   })
 
   it('runs the oldest command first', () => {
-    const first = enqueue('acme/web', { kind: 'implement', issue: 5 })
+    const first = enqueue('acme/web', {
+      kind: 'implement',
+      issue: fileIssue('acme/web'),
+    })
     enqueue('acme/api', { kind: 'review', pr: 6 })
     const { queued } = triage(labelled)
     expect(pickJob({ repos, snapshot: labelled, queued }).commandId).toBe(

@@ -7,13 +7,15 @@ import {
   type QueuedJob,
   type Snapshot,
 } from './select'
+import { implementProblem, type IssueReader } from './store/issues'
 import type { CommandRecord, RepoRecord, RunJobPayload } from './store/types'
 
 // The dashboard's "run this job now": a `run-job` row in the store's
 // commands table. Each tick the daemon reads the pending ones and sorts them
 // here into jobs to run ahead of the labels, and commands it refuses, each
 // with the reason it records on the command. A command waits in the queue
-// while what it would work is busy.
+// while what it would work is busy. An implement command names a local
+// issue (`LOC-<id>`), and is checked against the store.
 
 export type RejectedCommand = {
   readonly commandId: number
@@ -99,12 +101,19 @@ const toJob = (
   repo: string,
   payload: RunJobPayload,
   specs: readonly Item[],
+  getIssue: IssueReader,
 ): Job | string => {
   switch (payload.kind) {
     case 'review':
       return { kind: 'review', repo, item: { pr: payload.pr } }
     case 'implement':
-      return { kind: 'implement', repo, item: { issue: payload.issue } }
+      return (
+        implementProblem(repo, payload.issue, getIssue(payload.issue)) ?? {
+          kind: 'implement',
+          repo,
+          item: { issue: payload.issue },
+        }
+      )
     case 'explore':
       // The job lists its batch itself.
       return { kind: 'explore', repo, items: [] }
@@ -135,12 +144,14 @@ const toJob = (
 
 /**
  * Sorts pending commands into jobs to run and commands to refuse. A spec
- * command is checked against the snapshot, as the daemon would pick specs.
+ * command is checked against the snapshot, as the daemon would pick specs;
+ * an implement command against the store.
  */
 export const triageCommands = (
   commands: readonly CommandRecord[],
   repos: readonly RepoRecord[],
   snapshot: Snapshot,
+  getIssue: IssueReader,
 ): Triage => {
   const queued: QueuedJob[] = []
   const rejected: RejectedCommand[] = []
@@ -170,7 +181,7 @@ export const triageCommands = (
       continue
     }
     const specs = byKey.get(repo.repo.toLowerCase())?.spec ?? []
-    const job = toJob(repo.repo, payload, specs)
+    const job = toJob(repo.repo, payload, specs, getIssue)
     if (typeof job === 'string') reject(job)
     else queued.push({ commandId: command.id, job })
   }

@@ -1,16 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { Gh, LabelChange, Target } from './gh'
-import { staleNotice, sweepStale } from './sweep'
+import { openStore, type Store } from './store/store'
+import type { JobRecord } from './store/types'
+import { staleNotice, sweepStale, sweepStaleIssues } from './sweep'
 
 describe('staleNotice', () => {
   it('tells a PR to re-add agent:review', () => {
     expect(staleNotice('pr', [])).toContain('Re-add `agent:review` to retry.')
   })
 
-  it('tells an issue to re-add the label that started it', () => {
+  it('tells an explored issue to re-add agent:explore', () => {
     expect(staleNotice('issue', [])).toContain(
-      'Re-add the label that started it, `agent:explore` or `agent:implement`, to retry.',
+      'Re-add `agent:explore` to retry.',
     )
   })
 
@@ -111,5 +117,97 @@ describe('sweepStale', () => {
         body: staleNotice('pr', ['agent:in-progress']),
       },
     ])
+  })
+})
+
+describe('sweepStaleIssues', () => {
+  let dir: string
+  let store: Store
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-sweep-'))
+    store = openStore(path.join(dir, 'factory.db'))
+    store.addRepo({ repo: 'acme/web' })
+  })
+
+  afterEach(() => {
+    store.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const inProgress = (title: string) => {
+    const issue = store.createIssue({
+      repo: 'acme/web',
+      title,
+      description: '',
+    })
+    store.setIssueStatus(issue.id, 'ready', 'in-progress')
+    return issue
+  }
+
+  /** The jobs a dead daemon left running, as startup finds them. */
+  const abandoned = (id: string, issue: number): JobRecord[] => {
+    store.startJob({
+      id,
+      repo: 'acme/web',
+      kind: 'implement',
+      items: [{ issue }],
+    })
+    return store.abandonRunningJobs('Stopped.')
+  }
+
+  it('parks nothing when no issue is in progress', () => {
+    store.createIssue({ repo: 'acme/web', title: 'Ready', description: '' })
+    expect(sweepStaleIssues(store, [])).toEqual([])
+    expect(store.getIssue(1)?.status).toBe('ready')
+  })
+
+  it('moves every in-progress issue to blocked with an error entry saying how to retry', () => {
+    const held = inProgress('Held')
+    const orphan = inProgress('Orphan')
+    const swept = sweepStaleIssues(store, abandoned('job-1', held.id))
+    expect(swept.map(({ id }) => id)).toEqual([held.id, orphan.id])
+    for (const { id } of [held, orphan]) {
+      expect(store.getIssue(id)?.status).toBe('blocked')
+    }
+    const [entry] = store.listActivity(held.id)
+    expect(entry).toMatchObject({ kind: 'error', jobId: 'job-1' })
+    expect(entry.body).toContain('job `job-1`')
+    expect(entry.body).toContain(
+      'Set it back to `ready` on the dashboard to retry.',
+    )
+    expect(store.listActivity(orphan.id)).toMatchObject([
+      { kind: 'error', jobId: null },
+    ])
+  })
+
+  it('names only an implement job as the holder, not an explore batch on the same number', () => {
+    const held = inProgress('Held')
+    store.startJob({
+      id: 'explore-1',
+      repo: 'acme/web',
+      kind: 'explore',
+      items: [{ issue: held.id }],
+    })
+    sweepStaleIssues(store, store.abandonRunningJobs('Stopped.'))
+    expect(store.listActivity(held.id)).toMatchObject([
+      { kind: 'error', jobId: null },
+    ])
+  })
+
+  it('tells a spec child to go back to queued', () => {
+    const spec = store.createIssue({
+      repo: 'acme/web',
+      title: 'Spec',
+      description: '',
+    })
+    const [child] = store.createSpecChildren(spec.id, [
+      { title: 'Child', description: '', position: 1, dependsOn: [] },
+    ])
+    store.setIssueStatus(child.id, 'queued', 'in-progress')
+    sweepStaleIssues(store, [])
+    expect(store.listActivity(child.id)[0].body).toContain(
+      'Set it back to `queued` on the dashboard to retry.',
+    )
   })
 })

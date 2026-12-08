@@ -501,6 +501,36 @@ describe('issues', () => {
     expect(store.getIssue(parked.id)?.status).toBe('hold')
   })
 
+  it('lists the issues waiting for a kind of job in active repos, oldest first, without claiming them', () => {
+    store.addRepo({ repo: 'acme/api' })
+    store.addRepo({ repo: 'acme/docs' })
+    const first = fileIssue('First')
+    fileIssue('Paused', 'acme/api')
+    const parked = fileIssue('Parked')
+    const second = fileIssue('Second')
+    store.setRepoState('acme/api', 'paused')
+    store.setIssueStatus(parked.id, 'ready', 'hold')
+    expect(store.listWaitingIssues('implement').map(({ id }) => id)).toEqual([
+      first.id,
+      second.id,
+    ])
+    expect(store.getIssue(first.id)?.status).toBe('ready')
+  })
+
+  it('lists every issue in a status, in any repo', () => {
+    store.addRepo({ repo: 'acme/api' })
+    const web = fileIssue('Web')
+    const api = fileIssue('Api', 'acme/api')
+    fileIssue('Still ready')
+    store.setRepoState('acme/api', 'disabled', 'No write access')
+    for (const { id } of [web, api]) {
+      store.setIssueStatus(id, 'ready', 'in-progress')
+    }
+    expect(store.listIssuesInStatus('in-progress').map(({ id }) => id)).toEqual(
+      [web.id, api.id],
+    )
+  })
+
   it('records the PR number', () => {
     const { id } = fileIssue('Fix the header')
     store.setIssuePr(id, 17)

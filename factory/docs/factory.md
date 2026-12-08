@@ -34,7 +34,7 @@ Run it with `npm run factory -- <command>` from this checkout.
 ```sh
 npm run factory                                   # watch every active repo until Ctrl-C
 npm run factory -- run <owner/name> review <pr>   # run one job now, then exit
-npm run factory -- run <owner/name> implement <issue>
+npm run factory -- run <owner/name> implement <LOC-n>   # a ready local issue, LOC-42 or 42
 npm run factory -- run <owner/name> explore
 npm run factory -- run <owner/name> spec [<issue>]
 npm run factory -- repo add <owner/name> [options]
@@ -107,11 +107,22 @@ a repo can.
 | Label on                       | Job                                                                                                                                                                                                                                      |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR closes. Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
-| `agent:implement`, an issue    | Builds the issue on a new branch, opens a draft PR and labels it `agent:review`.                                                                                                                                                         |
 | `agent:explore`, any issue     | Explores every open issue carrying it as one batch. The agent returns a plan; the factory checks it, then posts findings, closes duplicates and moves each issue to `agent:implement` or `needs-a-human`.                                |
 | `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                            |
 
-Jobs run in that order of priority across all repos: review, then implement,
+Implement work is not a label: it is every `ready` issue in the factory's
+store, filed from the dashboard and shown as `LOC-<id>`. The implement job
+claims the issue (`ready` to `in-progress`; an issue the operator moved
+first is skipped), builds it on `agent/loc-<id>-<stamp>`, and opens a draft
+PR labelled `agent:review` whose footer names the ticket (`Factory ticket
+LOC-<id>`) with its title and description folded below. The issue then
+records the PR and moves to `in-review`. A failed or interrupted job moves
+it to `blocked`, with an `error` activity entry giving the job id, the
+reason, the log tail and how to retry: set the issue back to `ready` on the
+dashboard. Issues a dead daemon left `in-progress` are moved to `blocked`
+the same way at startup.
+
+Jobs run in this order of priority across all repos: review, then implement,
 then explore, then spec. Within one level the repos take turns, so a busy
 repo cannot starve the others. After a job the daemon polls again at once,
 so a chain (explore, implement, review) moves on without waiting.
@@ -141,6 +152,9 @@ payload like `factory run` takes:
 { "kind": "spec" }
 { "kind": "spec", "issue": 56 }
 ```
+
+An implement payload's `issue` is a local id: `34` is `LOC-34`, which must
+be `ready` in that repo.
 
 The daemon reads pending commands on its next tick and runs them ahead of
 any label-driven work, oldest first. A command waits while the same item (or

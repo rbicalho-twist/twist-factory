@@ -201,6 +201,14 @@ const CLAIM_FROM = { implement: 'ready' } as const satisfies Partial<
 
 export type ClaimKind = keyof typeof CLAIM_FROM
 
+/**
+ * The issues in the status bound to `param`, in active repos: what a job may
+ * claim. Shared by the claim and the listing, so they always agree.
+ */
+const waitingIssues = (param: string): string =>
+  `FROM issues i JOIN repos r ON r.repo = i.repo
+   WHERE i.status = ${param} AND r.state = 'active'`
+
 export type NewActivity = {
   readonly issueId: number
   readonly jobId: string | null
@@ -283,6 +291,10 @@ export type Store = {
     kind: ClaimKind,
     filter?: { readonly repo?: string },
   ) => IssueRecord | undefined
+  /** The issues `claimNextIssue` would take, in the order it would take them. Claims nothing. */
+  listWaitingIssues: (kind: ClaimKind) => IssueRecord[]
+  /** Every issue in `status`, whatever its repo's state, oldest first. */
+  listIssuesInStatus: (status: IssueStatus) => IssueRecord[]
   setIssuePr: (id: number, prNumber: number) => void
   /** Files the children `queued`, in the spec's repo, all or none. Returns them in the order given. */
   createSpecChildren: (
@@ -670,8 +682,7 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
           `UPDATE issues SET status = 'in-progress', updated_at = ?1,
              status_changed_at = ?1
            WHERE status = ?2 AND id = (
-             SELECT i.id FROM issues i JOIN repos r ON r.repo = i.repo
-             WHERE i.status = ?2 AND r.state = 'active' ${inRepo}
+             SELECT i.id ${waitingIssues('?2')} ${inRepo}
              ORDER BY i.created_at, i.id LIMIT 1
            )
            RETURNING *`,
@@ -679,6 +690,20 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
         .get(now(), from, ...params)
       return row ? toIssue(row as Row) : undefined
     },
+
+    listWaitingIssues: (kind) =>
+      db
+        .prepare(`SELECT i.* ${waitingIssues('?')} ORDER BY i.created_at, i.id`)
+        .all(CLAIM_FROM[kind])
+        .map((row) => toIssue(row as Row)),
+
+    listIssuesInStatus: (status) =>
+      db
+        .prepare(
+          'SELECT * FROM issues WHERE status = ? ORDER BY created_at, id',
+        )
+        .all(status)
+        .map((row) => toIssue(row as Row)),
 
     setIssuePr: (id, prNumber) => {
       const { changes } = db

@@ -19,15 +19,23 @@ import {
 } from './select'
 import type { Settings } from './settings'
 import { say, sleep } from './shell'
-import { isStillWanted, takeSnapshot, type Taken } from './snapshot'
+import {
+  addReadyIssues,
+  isIssueStillReady,
+  isStillWanted,
+  takeSnapshot,
+  type Taken,
+} from './snapshot'
+import { formatIssueId } from './store/issues'
 import type { EventLevel, RepoRecord, Store } from './store/store'
-import { sweepStale } from './sweep'
+import { sweepStale, sweepStaleIssues } from './sweep'
 import { pruneOldWorktrees } from './workspace'
 
-// The daemon: poll the labels across every active repo, run what they ask
-// for, poll again. It runs up to `concurrency` jobs at once (one by
-// default); every job has its own worktree, port, run dir and process
-// group, so more than one needs nothing else. After a job ends it polls at
+// The daemon: poll the labels across every active repo, and the store for
+// `ready` issues, run what they ask for, poll again. It runs up to
+// `concurrency` jobs at once (one by default); every job has its own
+// worktree, port, run dir and process group, so more than one needs nothing
+// else. After a job ends it polls at
 // once, and idles only when there was nothing to do.
 //
 // The registry is read afresh every tick, so a repo added, paused or
@@ -59,6 +67,9 @@ export const note = (
 }
 
 export const describeJob = (job: Job): string => {
+  if (job.kind === 'implement') {
+    return `${job.kind} ${job.repo} ${formatIssueId(job.item.issue)}`
+  }
   if (!isBatchJob(job)) return `${job.kind} ${job.repo}#${itemNumber(job.item)}`
   const items = job.items.map((item) => `#${itemNumber(item)}`)
   return `${job.kind} ${job.repo} [${items.join(', ')}]`
@@ -99,10 +110,18 @@ export const ensureRepoLabels = async (
  * parked as blocked, on GitHub and in the store. Never retried on its own.
  */
 export const sweepRepos = async (store: Store): Promise<void> => {
-  for (const job of store.abandonRunningJobs(
+  const abandoned = store.abandonRunningJobs(
     'Stopped: the factory died while this job ran.',
-  )) {
+  )
+  for (const job of abandoned) {
     note(store, `Marked job ${job.id} blocked: the factory died while it ran.`)
+  }
+  for (const issue of sweepStaleIssues(store, abandoned)) {
+    note(
+      store,
+      `Moved ${formatIssueId(issue.id)} in ${issue.repo} to blocked: a dead factory left it in progress.`,
+      'warn',
+    )
   }
   // Paused repos too: a job may have died in one just before it was paused.
   const reachable = store
@@ -136,7 +155,7 @@ const dispatch = async (deps: Deps, job: Job): Promise<JobResult> => {
     case 'review':
       return outcome(await reviewPullRequest(deps, job.item.pr))
     case 'implement':
-      return outcome(await implementIssue(deps, job.item.issue))
+      return implementIssue(deps, job.item.issue)
     case 'explore':
       return exploreIssues(deps)
     case 'spec':
@@ -227,7 +246,10 @@ export const watch = async (
       job,
     )
       .then((result) => {
-        if (result === 'nothing-to-do') {
+        // An implement job finds nothing only when it lost its claim. The
+        // issue has left the ready list already, and must not be held back
+        // if the operator sets it ready again.
+        if (result === 'nothing-to-do' && isBatchJob(job)) {
           idleJobs.set(jobKey(job), { job, at: Date.now() })
         }
         answer(ANSWERED[result])
@@ -264,6 +286,7 @@ export const watch = async (
       store.pendingCommands(),
       repos,
       taken.snapshot,
+      store.getIssue,
     )
     for (const { commandId, reason } of triage.rejected) {
       store.consumeCommand(commandId, `Rejected: ${reason}`)
@@ -276,7 +299,11 @@ export const watch = async (
     while (running.size < settings.concurrency && !deps.stopping()) {
       const selection: Selection = {
         repos,
-        snapshot: taken.snapshot,
+        // Read afresh each pick: a job claims its issue as it starts.
+        snapshot: addReadyIssues(
+          taken.snapshot,
+          store.listWaitingIssues('implement'),
+        ),
         cursor,
         busy: [...running.values()].map(({ job }) => job),
         idle: [...idleJobs.values()].map(({ job }) => job),
@@ -293,6 +320,13 @@ export const watch = async (
             commandId,
             `Rejected: ${job.repo} is not registered.`,
           )
+        continue
+      }
+      if (job.kind === 'implement') {
+        // The store is never stale: the next pick reads it again.
+        if (!isIssueStillReady(store.getIssue, job)) continue
+        cursor = next
+        if (repo) start(repo, job)
         continue
       }
       // A view that fails (the item was deleted or moved) counts as stale too:

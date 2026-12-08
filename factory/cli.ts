@@ -18,23 +18,29 @@ import { batchNumbers, issueRefs, type Job } from './select'
 import { serviceCommand } from './service'
 import { loadSettings } from './settings'
 import { killAll, say, setFactoryLog } from './shell'
-import { openStore, type Store } from './store/store'
+import {
+  implementProblem,
+  openStore,
+  parseIssueId,
+  type Store,
+} from './store/store'
 import { pruneOldWorktrees } from './workspace'
 
 // The factory's command line.
 //
-//   npm run factory                                    watch the labels until Ctrl-C
+//   npm run factory                                    watch the labels and ready issues until Ctrl-C
 //   npm run factory -- run <owner/name> review <pr>
-//   npm run factory -- run <owner/name> implement <issue>
+//   npm run factory -- run <owner/name> implement <LOC-n|n>
 //   npm run factory -- run <owner/name> explore
 //   npm run factory -- run <owner/name> spec [<issue>]
 //   npm run factory -- repo add|remove|list|pause|resume|set …
 //   npm run factory -- service install|uninstall|status
 
 const USAGE = `Usage:
-  factory                                      watch every active repo's labels until Ctrl-C
+  factory                                      watch every active repo's labels and ready
+                                               issues until Ctrl-C
   factory run <owner/name> review <pr>         run one job now, then exit
-  factory run <owner/name> implement <issue>
+  factory run <owner/name> implement <LOC-n>   build a ready local issue (LOC-42 or 42)
   factory run <owner/name> explore             explore every open agent:explore issue
   factory run <owner/name> spec [<issue>]      move one spec on by a step (by default the
                                                first agent:implement-spec issue with work)
@@ -117,7 +123,11 @@ const parseJob = (args: string[]): Job => {
     return { kind, repo, item: { pr: positiveNumber(raw) } }
   }
   if (kind === 'implement') {
-    return { kind, repo, item: { issue: positiveNumber(raw) } }
+    return {
+      kind,
+      repo,
+      item: { issue: parseIssueId(raw ?? '') ?? fail(USAGE) },
+    }
   }
   if (kind === 'explore') {
     // The job lists its batch itself.
@@ -194,6 +204,11 @@ const runCommand = async (store: Store, args: string[]): Promise<void> => {
     fail(`${repo.repo} is paused. Run: factory repo resume ${repo.repo}`)
   } else if (repo.state === 'disabled') {
     fail(`${repo.repo} is disabled: ${repo.disabledReason ?? 'unknown reason'}`)
+  }
+  if (job.kind === 'implement') {
+    const { issue } = job.item
+    const problem = implementProblem(repo.repo, issue, store.getIssue(issue))
+    if (problem !== null) fail(problem)
   }
   if (job.kind === 'spec' && job.items.length > 0) {
     await checkSpec(repo.repo, job.items[0].issue)

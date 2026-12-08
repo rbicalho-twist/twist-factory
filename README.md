@@ -23,8 +23,8 @@ npm run factory                             # watch its labels until Ctrl-C
 npm run factory -- service install          # or run it in the background with launchd
 ```
 
-Then label an issue `agent:implement` in that repo and watch a draft PR
-appear.
+Then file an issue for that repo from the dashboard (`npm run dashboard`)
+and watch a draft PR appear.
 
 [`factory/docs/factory.md`](factory/docs/factory.md) covers the rest: the
 CLI, the label protocol and retries, per-repo overrides, the files the

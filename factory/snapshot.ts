@@ -6,8 +6,11 @@ import {
   type Item,
   type Job,
   type RepoItems,
+  type SingleJob,
   type Snapshot,
 } from './select'
+import { implementProblem, type IssueReader } from './store/issues'
+import type { IssueRecord } from './store/types'
 
 // One look at the trigger labels across every active repo. It costs one
 // `gh search` per label, however many repos are registered. GitHub's search
@@ -15,6 +18,9 @@ import {
 // path that lists each repo on its own: the daemon takes it when the search
 // fails, or when the item it picked turns out not to carry its label any
 // more.
+//
+// Implement work is not on GitHub: it is the store's `ready` issues, which
+// the daemon adds to the snapshot with `addReadyIssues`.
 
 /** `gh`, as `ghText` runs it. Injected for tests. */
 export type GhRun = (
@@ -22,8 +28,16 @@ export type GhRun = (
   options?: { readonly repo?: string },
 ) => Promise<string>
 
+/** The jobs GitHub's labels ask for. */
+type GithubKind = Exclude<keyof RepoItems, 'implement'>
+
+type ImplementJob = Extract<SingleJob, { kind: 'implement' }>
+
+/** A job whose items carry a trigger label on GitHub. */
+export type GithubJob = Exclude<Job, ImplementJob>
+
 type Source = {
-  readonly kind: keyof RepoItems
+  readonly kind: GithubKind
   readonly label: string
   /** `gh search prs` or `gh pr list`. */
   readonly search: 'prs' | 'issues'
@@ -32,12 +46,6 @@ type Source = {
 
 const SOURCES: readonly Source[] = [
   { kind: 'review', label: LABEL.review, search: 'prs', list: 'pr' },
-  {
-    kind: 'implement',
-    label: LABEL.implement,
-    search: 'issues',
-    list: 'issue',
-  },
   { kind: 'explore', label: LABEL.explore, search: 'issues', list: 'issue' },
   {
     kind: 'spec',
@@ -143,7 +151,7 @@ export const takeSnapshot = async (
 
 const SOURCE_OF = Object.fromEntries(
   SOURCES.map((source) => [source.kind, source]),
-) as Record<keyof RepoItems, Source>
+) as Record<GithubKind, Source>
 
 const listOpen = async (
   gh: GhRun,
@@ -177,7 +185,10 @@ const listOpen = async (
  * lists its label in its repo and is wanted while every item it was picked
  * for is still in that list.
  */
-export const isStillWanted = async (gh: GhRun, job: Job): Promise<boolean> => {
+export const isStillWanted = async (
+  gh: GhRun,
+  job: GithubJob,
+): Promise<boolean> => {
   const source = SOURCE_OF[job.kind]
   if (isBatchJob(job)) {
     const wanting = new Set(
@@ -206,3 +217,36 @@ export const isStillWanted = async (gh: GhRun, job: Job): Promise<boolean> => {
     !labels.includes(LABEL.inProgress)
   )
 }
+
+/**
+ * The snapshot with each `ready` issue from the store in its repo's implement
+ * queue. Issues in repos the snapshot does not cover (paused, disabled) are
+ * left out.
+ */
+export const addReadyIssues = (
+  snapshot: Snapshot,
+  issues: readonly IssueRecord[],
+): Snapshot => {
+  const merged = new Map(
+    [...snapshot].map(([repo, items]) => [
+      repo,
+      { ...items, implement: [...items.implement] },
+    ]),
+  )
+  for (const issue of issues) {
+    merged
+      .get(issue.repo.toLowerCase())
+      ?.implement.push({ number: issue.id, labels: [] })
+  }
+  return merged
+}
+
+/**
+ * Whether an implement job's issue still wants building: `ready`, in the
+ * job's repo. Read from the store, which is always current.
+ */
+export const isIssueStillReady = (
+  getIssue: IssueReader,
+  job: ImplementJob,
+): boolean =>
+  implementProblem(job.repo, job.item.issue, getIssue(job.item.issue)) === null
