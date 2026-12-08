@@ -42,17 +42,25 @@ export const expandHome = (dir: string): string =>
     ? path.join(os.homedir(), dir.slice(1))
     : dir
 
+/** `FACTORY_HOME`, default `~/.twist-factory`. */
+export const factoryHome = (env: NodeJS.ProcessEnv = process.env): string =>
+  path.resolve(expandHome(env.FACTORY_HOME || '~/.twist-factory'))
+
+/** The store's file. The dashboard opens it without the rest of the settings. */
+export const storeFile = (env: NodeJS.ProcessEnv = process.env): string =>
+  path.join(factoryHome(env), 'factory.db')
+
 export const loadSettings = (
   env: NodeJS.ProcessEnv = process.env,
 ): Settings => {
-  const home = path.resolve(expandHome(env.FACTORY_HOME || '~/.twist-factory'))
+  const home = factoryHome(env)
   return {
     home,
     root: path.resolve(import.meta.dirname, '..'),
     intervalMs: parseInterval(env.FACTORY_INTERVAL),
     concurrency: parseConcurrency(env.FACTORY_CONCURRENCY),
     hostname: os.hostname(),
-    dbFile: path.join(home, 'factory.db'),
+    dbFile: storeFile(env),
     logFile: path.join(home, 'factory.log'),
   }
 }

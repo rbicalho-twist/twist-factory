@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "dashboard": "next dev --hostname 127.0.0.1",
     "lint": "tsc --noEmit && eslint --fix",
     "format": "prettier --write .",
     "prepare": "sh .simple-git-hooks/simple-git-hooks.sh",

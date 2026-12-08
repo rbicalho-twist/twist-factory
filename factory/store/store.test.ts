@@ -5,7 +5,15 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { MIGRATIONS, openStore, SCHEMA_VERSION, type Store } from './store'
+import {
+  formatIssueId,
+  MIGRATIONS,
+  openStore,
+  parseIssueId,
+  SCHEMA_VERSION,
+  type IssueStatus,
+  type Store,
+} from './store'
 
 let dir: string
 let file: string
@@ -38,7 +46,14 @@ describe('schema', () => {
     db.close()
     expect(version.user_version).toBe(SCHEMA_VERSION)
     expect(tables).toEqual(
-      expect.arrayContaining(['repos', 'jobs', 'events', 'commands']),
+      expect.arrayContaining([
+        'repos',
+        'jobs',
+        'events',
+        'commands',
+        'issues',
+        'issue_activity',
+      ]),
     )
     store = openStore(file)
   })
@@ -350,5 +365,330 @@ describe('commands', () => {
       consumedAt: '2026-12-08T10:00:00.000Z',
       result: 'succeeded',
     })
+  })
+})
+
+describe('issues', () => {
+  beforeEach(() => {
+    store.addRepo({ repo: 'acme/web' })
+  })
+
+  const fileIssue = (title: string, repo = 'acme/web') =>
+    store.createIssue({ repo, title, description: `About ${title}.` })
+
+  it('creates every issue ready, with a global id', () => {
+    store.addRepo({ repo: 'acme/api' })
+    const first = fileIssue('Fix the header')
+    const second = fileIssue('Add a health check', 'acme/api')
+    expect(first).toMatchObject({
+      id: 1,
+      repo: 'acme/web',
+      title: 'Fix the header',
+      description: 'About Fix the header.',
+      status: 'ready',
+      parentId: null,
+      position: null,
+      dependsOn: [],
+      duplicateOf: null,
+      prNumber: null,
+    })
+    expect(second).toMatchObject({ id: 2, repo: 'acme/api', status: 'ready' })
+    expect(store.getIssue(1)).toEqual(first)
+  })
+
+  it('files an issue under the repo’s registered spelling', () => {
+    expect(fileIssue('Fix the header', 'Acme/Web').repo).toBe('acme/web')
+  })
+
+  it('refuses an issue for a repo that is unknown or disabled', () => {
+    expect(() => fileIssue('Fix the header', 'acme/nope')).toThrow(
+      /not registered/,
+    )
+    store.setRepoState('acme/web', 'disabled', 'No write access')
+    expect(() => fileIssue('Fix the header')).toThrow(/disabled/)
+  })
+
+  it('files an issue for a paused repo', () => {
+    store.setRepoState('acme/web', 'paused')
+    expect(fileIssue('Fix the header').status).toBe('ready')
+  })
+
+  it('edits the title and description, field by field', () => {
+    const { id, updatedAt } = fileIssue('Fix the header')
+    expect(store.editIssue(id, { title: 'Fix the sticky header' })).toBe(true)
+    expect(store.getIssue(id)).toMatchObject({
+      title: 'Fix the sticky header',
+      description: 'About Fix the header.',
+    })
+    expect(store.editIssue(id, { description: 'It overlaps.' })).toBe(true)
+    const edited = store.getIssue(id)!
+    expect(edited).toMatchObject({
+      title: 'Fix the sticky header',
+      description: 'It overlaps.',
+    })
+    expect(edited.updatedAt > updatedAt).toBe(true)
+  })
+
+  it('refuses edits while the issue is in progress', () => {
+    const { id } = fileIssue('Fix the header')
+    store.setIssueStatus(id, 'ready', 'in-progress')
+    expect(store.editIssue(id, { title: 'Something else' })).toBe(false)
+    expect(store.getIssue(id)?.title).toBe('Fix the header')
+  })
+
+  it('fails to edit an issue that does not exist', () => {
+    expect(() => store.editIssue(9, { title: 'Nope' })).toThrow(
+      /LOC-9 does not exist/,
+    )
+  })
+
+  it('changes status when the issue is in the status expected', () => {
+    const { id } = fileIssue('Fix the header')
+    expect(store.setIssueStatus(id, 'ready', 'hold')).toBe(true)
+    expect(store.getIssue(id)?.status).toBe('hold')
+  })
+
+  it('reports a lost race and leaves the issue alone', () => {
+    const { id } = fileIssue('Fix the header')
+    store.setIssueStatus(id, 'ready', 'hold')
+    const before = store.getIssue(id)
+    expect(store.setIssueStatus(id, 'ready', 'in-progress')).toBe(false)
+    expect(store.getIssue(id)).toEqual(before)
+  })
+
+  it('reports no change for an issue that does not exist', () => {
+    expect(store.setIssueStatus(9, 'ready', 'hold')).toBe(false)
+  })
+
+  it('claims the oldest ready issue first, moving it to in progress', () => {
+    store.addRepo({ repo: 'acme/api' })
+    const oldest = fileIssue('First')
+    fileIssue('Second', 'acme/api')
+    expect(store.claimNextIssue('implement')).toMatchObject({
+      id: oldest.id,
+      status: 'in-progress',
+    })
+    expect(store.claimNextIssue('implement')?.title).toBe('Second')
+    expect(store.claimNextIssue('implement')).toBeUndefined()
+  })
+
+  it('claims within one repo when asked', () => {
+    store.addRepo({ repo: 'acme/api' })
+    fileIssue('First')
+    fileIssue('Second', 'acme/api')
+    expect(store.claimNextIssue('implement', { repo: 'Acme/Api' })?.title).toBe(
+      'Second',
+    )
+  })
+
+  it('skips issues in paused and disabled repos', () => {
+    store.addRepo({ repo: 'acme/api' })
+    store.addRepo({ repo: 'acme/docs' })
+    fileIssue('Paused', 'acme/api')
+    fileIssue('Disabled', 'acme/docs')
+    fileIssue('Active')
+    store.setRepoState('acme/api', 'paused')
+    store.setRepoState('acme/docs', 'disabled', 'No write access')
+    expect(store.claimNextIssue('implement')?.title).toBe('Active')
+    expect(store.claimNextIssue('implement')).toBeUndefined()
+  })
+
+  it('skips an issue whose status changed', () => {
+    const parked = fileIssue('Parked')
+    fileIssue('Next')
+    store.setIssueStatus(parked.id, 'ready', 'hold')
+    expect(store.claimNextIssue('implement')?.title).toBe('Next')
+    expect(store.getIssue(parked.id)?.status).toBe('hold')
+  })
+
+  it('records the PR number', () => {
+    const { id } = fileIssue('Fix the header')
+    store.setIssuePr(id, 17)
+    expect(store.getIssue(id)?.prNumber).toBe(17)
+    expect(() => store.setIssuePr(9, 17)).toThrow(/LOC-9 does not exist/)
+  })
+
+  it('lists the in-review issues of a repo', () => {
+    store.addRepo({ repo: 'acme/api' })
+    const reviewed = fileIssue('In review')
+    const other = fileIssue('Elsewhere', 'acme/api')
+    fileIssue('Still ready')
+    for (const { id } of [reviewed, other]) {
+      store.setIssueStatus(id, 'ready', 'in-review')
+    }
+    expect(store.listInReviewIssues('Acme/Web').map(({ id }) => id)).toEqual([
+      reviewed.id,
+    ])
+  })
+
+  it('appends activity and lists it in order, filtered by kind', () => {
+    const { id } = fileIssue('Fix the header')
+    const other = fileIssue('Something else')
+    store.startJob({
+      id: 'job-1',
+      repo: 'acme/web',
+      kind: 'explore',
+      items: [],
+    })
+    store.appendActivity({
+      issueId: id,
+      jobId: 'job-1',
+      kind: 'finding',
+      body: 'The header is sticky.',
+    })
+    store.appendActivity({
+      issueId: id,
+      jobId: null,
+      kind: 'status',
+      body: 'Building.',
+    })
+    store.appendActivity({
+      issueId: other.id,
+      jobId: null,
+      kind: 'finding',
+      body: 'Not this one.',
+    })
+    store.appendActivity({
+      issueId: id,
+      jobId: 'job-1',
+      kind: 'finding',
+      body: 'It overlaps the nav.',
+    })
+    const all = store.listActivity(id)
+    expect(all.map(({ kind, body }) => [kind, body])).toEqual([
+      ['finding', 'The header is sticky.'],
+      ['status', 'Building.'],
+      ['finding', 'It overlaps the nav.'],
+    ])
+    expect(all[0]).toMatchObject({ issueId: id, jobId: 'job-1' })
+    expect(all[1].jobId).toBeNull()
+    expect(
+      store.listActivity(id, { kinds: ['finding'] }).map(({ body }) => body),
+    ).toEqual(['The header is sticky.', 'It overlaps the nav.'])
+  })
+
+  it('creates spec children that keep their parent, position and dependencies', () => {
+    const spec = fileIssue('The spec')
+    store.setIssueStatus(spec.id, 'ready', 'spec')
+    const children = store.createSpecChildren(spec.id, [
+      {
+        title: 'Schema',
+        description: 'Add tables.',
+        position: 1,
+        dependsOn: [],
+      },
+      {
+        title: 'UI',
+        description: 'Add the board.',
+        position: 3,
+        dependsOn: [1, 2],
+      },
+      { title: 'API', description: 'Add routes.', position: 2, dependsOn: [1] },
+    ])
+    expect(children.map(({ title }) => title)).toEqual(['Schema', 'UI', 'API'])
+    expect(children[1]).toMatchObject({
+      repo: 'acme/web',
+      status: 'queued',
+      parentId: spec.id,
+      position: 3,
+      dependsOn: [1, 2],
+    })
+    expect(
+      store
+        .listSpecChildren(spec.id)
+        .map(({ title, position, dependsOn }) => [title, position, dependsOn]),
+    ).toEqual([
+      ['Schema', 1, []],
+      ['API', 2, [1]],
+      ['UI', 3, [1, 2]],
+    ])
+    expect(store.listSpecChildren(children[0].id)).toEqual([])
+  })
+
+  it('fails to create children for a spec that does not exist', () => {
+    expect(() =>
+      store.createSpecChildren(9, [
+        { title: 'Schema', description: '', position: 1, dependsOn: [] },
+      ]),
+    ).toThrow(/LOC-9 does not exist/)
+  })
+
+  const titles = (issues: readonly { readonly title: string }[]) =>
+    issues.map(({ title }) => title)
+
+  it('sorts statuses into the board’s columns', () => {
+    const moves: [string, IssueStatus][] = [
+      ['hold', 'hold'],
+      ['explore', 'explore'],
+      ['ready', 'ready'],
+      ['spec', 'spec'],
+      ['queued', 'queued'],
+      ['in-progress', 'in-progress'],
+      ['in-review', 'in-review'],
+      ['blocked', 'blocked'],
+      ['needs-human', 'needs-human'],
+      ['done', 'done'],
+      ['wontfix', 'wontfix'],
+      ['duplicate', 'duplicate'],
+    ]
+    for (const [title, status] of moves) {
+      const { id } = fileIssue(title)
+      if (status !== 'ready') store.setIssueStatus(id, 'ready', status)
+    }
+    const board = store.board()
+    expect(titles(board.queue)).toEqual([
+      'hold',
+      'explore',
+      'ready',
+      'spec',
+      'queued',
+    ])
+    expect(titles(board['in-progress'])).toEqual(['in-progress'])
+    expect(titles(board['in-review'])).toEqual(['in-review'])
+    expect(titles(board['needs-attention'])).toEqual(['blocked', 'needs-human'])
+    // Done is newest first.
+    expect(titles(board.done)).toEqual(['duplicate', 'wontfix', 'done'])
+  })
+
+  it('filters the board by repo', () => {
+    store.addRepo({ repo: 'acme/api' })
+    fileIssue('Web')
+    fileIssue('API', 'acme/api')
+    expect(titles(store.board({ repo: 'ACME/API' }).queue)).toEqual(['API'])
+    expect(titles(store.board().queue)).toEqual(['Web', 'API'])
+  })
+
+  it('limits Done to the last 7 days unless asked for everything', () => {
+    const old = fileIssue('Old')
+    store.setIssueStatus(old.id, 'ready', 'done')
+    clock += 8 * 24 * 60 * 60 * 1000
+    const recent = fileIssue('Recent')
+    store.setIssueStatus(recent.id, 'ready', 'wontfix')
+    const stale = fileIssue('Stale but queued')
+    expect(titles(store.board().done)).toEqual(['Recent'])
+    expect(titles(store.board({ allDone: true }).done)).toEqual([
+      'Recent',
+      'Old',
+    ])
+    expect(titles(store.board().queue)).toEqual([stale.title])
+  })
+
+  it('keeps an old finished issue out of Done when it is edited', () => {
+    const old = fileIssue('Old')
+    store.setIssueStatus(old.id, 'ready', 'done')
+    clock += 8 * 24 * 60 * 60 * 1000
+    store.editIssue(old.id, { title: 'Old, renamed' })
+    expect(titles(store.board().done)).toEqual([])
+  })
+
+  it('parses an issue id from LOC-42 or 42', () => {
+    expect(parseIssueId('LOC-42')).toBe(42)
+    expect(parseIssueId('loc-42')).toBe(42)
+    expect(parseIssueId('42')).toBe(42)
+    expect(parseIssueId(' 42 ')).toBe(42)
+    for (const bad of ['', 'LOC-', 'LOC-0', '0', '-3', '4.2', 'PR-42', '#42']) {
+      expect(parseIssueId(bad), bad).toBeUndefined()
+    }
+    expect(formatIssueId(42)).toBe('LOC-42')
   })
 })

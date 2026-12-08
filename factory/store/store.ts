@@ -3,11 +3,23 @@ import * as path from 'node:path'
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 
+import {
+  BOARD_COLUMNS,
+  formatIssueId,
+  ISSUE_STATUSES,
+  STATUS_COLUMN,
+} from './issues'
 import type {
+  ActivityKind,
+  ActivityRecord,
+  Board,
+  BoardColumn,
   CommandKind,
   CommandRecord,
   EventLevel,
   EventRecord,
+  IssueRecord,
+  IssueStatus,
   ItemRef,
   JobKind,
   JobRecord,
@@ -18,11 +30,12 @@ import type {
 } from './types'
 
 export type * from './types'
+export * from './issues'
 
 // The factory's record of what it works and what it did, in SQLite in the
 // factory home. This is the only module that writes SQL. The daemon is the
 // only writer of jobs and events; the dashboard may change a repo's state and
-// queue commands.
+// queue commands, and may create and edit issues and change their status.
 
 export const MIGRATIONS: readonly string[] = [
   `
@@ -100,6 +113,39 @@ export const MIGRATIONS: readonly string[] = [
     FROM json_each(jobs.items) AS each
   );
   `,
+  // 4: issues live in the store, not on GitHub. Ids are global across repos.
+  `
+  CREATE TABLE issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL COLLATE NOCASE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('hold', 'explore', 'ready', 'spec',
+      'queued', 'in-progress', 'in-review', 'blocked', 'needs-human', 'done',
+      'wontfix', 'duplicate')),
+    parent_id INTEGER REFERENCES issues (id),
+    position INTEGER,
+    depends_on TEXT NOT NULL DEFAULT '[]',
+    duplicate_of INTEGER REFERENCES issues (id),
+    pr_number INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    status_changed_at TEXT NOT NULL
+  );
+  CREATE INDEX issues_status ON issues (status, created_at);
+  CREATE INDEX issues_status_changed ON issues (status_changed_at);
+  CREATE INDEX issues_repo ON issues (repo, status);
+  CREATE INDEX issues_parent ON issues (parent_id, position);
+  CREATE TABLE issue_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id INTEGER NOT NULL REFERENCES issues (id),
+    job_id TEXT REFERENCES jobs (id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('finding', 'status', 'error')),
+    body TEXT NOT NULL,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX issue_activity_issue ON issue_activity (issue_id, id);
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length
@@ -142,6 +188,53 @@ export type NewCommand = {
   readonly payload: unknown
 }
 
+export type NewIssue = {
+  readonly repo: string
+  readonly title: string
+  readonly description: string
+}
+
+/** The status each kind of job claims issues from. */
+const CLAIM_FROM = { implement: 'ready' } as const satisfies Partial<
+  Record<JobKind, IssueStatus>
+>
+
+export type ClaimKind = keyof typeof CLAIM_FROM
+
+export type NewActivity = {
+  readonly issueId: number
+  readonly jobId: string | null
+  readonly kind: ActivityKind
+  readonly body: string
+}
+
+export type NewSpecChild = {
+  readonly title: string
+  readonly description: string
+  readonly position: number
+  /** Positions of the siblings this child waits on. */
+  readonly dependsOn: readonly number[]
+}
+
+/** How far back the board's Done column looks, unless asked for everything. */
+const DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+const DONE_STATUSES = ISSUE_STATUSES.filter(
+  (status) => STATUS_COLUMN[status] === 'done',
+)
+
+export type BoardFilter = {
+  readonly repo?: string
+  /** Every finished issue, not just the last 7 days'. */
+  readonly allDone?: boolean
+}
+
+/** Fields left out stay as they are. */
+export type IssuePatch = {
+  readonly title?: string
+  readonly description?: string
+}
+
 export type Store = {
   addRepo: (repo: NewRepo) => RepoRecord
   getRepo: (repo: string) => RepoRecord | undefined
@@ -175,6 +268,42 @@ export type Store = {
   pendingCommands: () => CommandRecord[]
   /** Marks the command consumed, the first time, and records its result. Call again to update the result. */
   consumeCommand: (id: number, result: string) => void
+  /** Always `ready`. Refuses a repo that is unknown or disabled. */
+  createIssue: (issue: NewIssue) => IssueRecord
+  getIssue: (id: number) => IssueRecord | undefined
+  /** False, changing nothing, while the issue is `in-progress`: a running agent's input never changes under it. */
+  editIssue: (id: number, patch: IssuePatch) => boolean
+  /** Compare-and-set: moves the issue to `to` only if it is still `from`. True if this call won. */
+  setIssueStatus: (id: number, from: IssueStatus, to: IssueStatus) => boolean
+  /**
+   * Moves the oldest issue waiting for this kind of job, in an active repo,
+   * to `in-progress`, and returns it. Undefined if there is none.
+   */
+  claimNextIssue: (
+    kind: ClaimKind,
+    filter?: { readonly repo?: string },
+  ) => IssueRecord | undefined
+  setIssuePr: (id: number, prNumber: number) => void
+  /** Files the children `queued`, in the spec's repo, all or none. Returns them in the order given. */
+  createSpecChildren: (
+    specId: number,
+    children: readonly NewSpecChild[],
+  ) => IssueRecord[]
+  /** By position. */
+  listSpecChildren: (specId: number) => IssueRecord[]
+  listInReviewIssues: (repo: string) => IssueRecord[]
+  /**
+   * Each column oldest first, except Done, which shows the most recently
+   * finished first and, unless asked for everything, only the last 7 days.
+   */
+  board: (filter?: BoardFilter) => Board
+  /** Only the daemon writes activity. */
+  appendActivity: (activity: NewActivity) => ActivityRecord
+  /** Oldest first. */
+  listActivity: (
+    issueId: number,
+    filter?: { readonly kinds?: readonly ActivityKind[] },
+  ) => ActivityRecord[]
   close: () => void
 }
 
@@ -231,6 +360,34 @@ const toCommand = (row: Row): CommandRecord => ({
   result: text(row.result),
 })
 
+const int = (value: SQLInputValue): number | null =>
+  value === null || value === undefined ? null : Number(value)
+
+const toIssue = (row: Row): IssueRecord => ({
+  id: Number(row.id),
+  repo: String(row.repo),
+  title: String(row.title),
+  description: String(row.description),
+  status: String(row.status) as IssueStatus,
+  parentId: int(row.parent_id),
+  position: int(row.position),
+  dependsOn: JSON.parse(String(row.depends_on)) as number[],
+  duplicateOf: int(row.duplicate_of),
+  prNumber: int(row.pr_number),
+  createdAt: String(row.created_at),
+  updatedAt: String(row.updated_at),
+  statusChangedAt: String(row.status_changed_at),
+})
+
+const toActivity = (row: Row): ActivityRecord => ({
+  id: Number(row.id),
+  issueId: Number(row.issue_id),
+  jobId: text(row.job_id),
+  kind: String(row.kind) as ActivityKind,
+  body: String(row.body),
+  at: String(row.at),
+})
+
 const migrate = (db: DatabaseSync): void => {
   const { user_version: current } = db.prepare('PRAGMA user_version').get() as {
     user_version: number
@@ -261,7 +418,8 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
   db.exec('PRAGMA busy_timeout = 5000')
   db.exec('PRAGMA foreign_keys = ON')
   migrate(db)
-  const now = () => (options.now ?? (() => new Date()))().toISOString()
+  const clock = options.now ?? (() => new Date())
+  const now = () => clock().toISOString()
 
   const getRepo = (repo: string): RepoRecord | undefined => {
     const row = db.prepare('SELECT * FROM repos WHERE repo = ?').get(repo)
@@ -275,6 +433,17 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
   const getJob = (id: string): JobRecord | undefined => {
     const row = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id)
     return row ? toJob(row as Row) : undefined
+  }
+
+  const getIssue = (id: number): IssueRecord | undefined => {
+    const row = db.prepare('SELECT * FROM issues WHERE id = ?').get(id)
+    return row ? toIssue(row as Row) : undefined
+  }
+
+  const mustGetIssue = (id: number): IssueRecord => {
+    const issue = getIssue(id)
+    if (!issue) throw new Error(`${formatIssueId(id)} does not exist.`)
+    return issue
   }
 
   return {
@@ -447,6 +616,184 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
       db.prepare(
         'UPDATE commands SET consumed_at = COALESCE(consumed_at, ?), result = ? WHERE id = ?',
       ).run(now(), result, id)
+    },
+
+    createIssue: (issue) => {
+      const repo = getRepo(issue.repo)
+      if (!repo) throw new Error(`${issue.repo} is not registered.`)
+      if (repo.state === 'disabled') {
+        throw new Error(`${repo.repo} is disabled.`)
+      }
+      const stamp = now()
+      const { lastInsertRowid } = db
+        .prepare(
+          `INSERT INTO issues (repo, title, description, status, created_at,
+             updated_at, status_changed_at)
+           VALUES (?, ?, ?, 'ready', ?, ?, ?)`,
+        )
+        .run(repo.repo, issue.title, issue.description, stamp, stamp, stamp)
+      return mustGetIssue(Number(lastInsertRowid))
+    },
+
+    getIssue,
+
+    editIssue: (id, patch) => {
+      mustGetIssue(id)
+      const { changes } = db
+        .prepare(
+          `UPDATE issues SET title = COALESCE(?, title),
+             description = COALESCE(?, description), updated_at = ?
+           WHERE id = ? AND status != 'in-progress'`,
+        )
+        .run(patch.title ?? null, patch.description ?? null, now(), id)
+      return Number(changes) > 0
+    },
+
+    setIssueStatus: (id, from, to) =>
+      Number(
+        db
+          .prepare(
+            `UPDATE issues SET status = ?1, updated_at = ?2, status_changed_at = ?2
+             WHERE id = ?3 AND status = ?4`,
+          )
+          .run(to, now(), id, from).changes,
+      ) > 0,
+
+    claimNextIssue: (kind, filter = {}) => {
+      const from = CLAIM_FROM[kind]
+      const inRepo = filter.repo === undefined ? '' : 'AND i.repo = ?'
+      const params: SQLInputValue[] =
+        filter.repo === undefined ? [] : [filter.repo]
+      // One statement, so the pick and the compare-and-set are atomic.
+      const row = db
+        .prepare(
+          `UPDATE issues SET status = 'in-progress', updated_at = ?1,
+             status_changed_at = ?1
+           WHERE status = ?2 AND id = (
+             SELECT i.id FROM issues i JOIN repos r ON r.repo = i.repo
+             WHERE i.status = ?2 AND r.state = 'active' ${inRepo}
+             ORDER BY i.created_at, i.id LIMIT 1
+           )
+           RETURNING *`,
+        )
+        .get(now(), from, ...params)
+      return row ? toIssue(row as Row) : undefined
+    },
+
+    setIssuePr: (id, prNumber) => {
+      const { changes } = db
+        .prepare('UPDATE issues SET pr_number = ?, updated_at = ? WHERE id = ?')
+        .run(prNumber, now(), id)
+      if (Number(changes) === 0) mustGetIssue(id)
+    },
+
+    createSpecChildren: (specId, children) => {
+      const spec = mustGetIssue(specId)
+      const insert = db.prepare(
+        `INSERT INTO issues (repo, title, description, status, parent_id,
+           position, depends_on, created_at, updated_at, status_changed_at)
+         VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?7, ?7) RETURNING *`,
+      )
+      db.exec('BEGIN')
+      try {
+        const created = children.map((child) =>
+          toIssue(
+            insert.get(
+              spec.repo,
+              child.title,
+              child.description,
+              specId,
+              child.position,
+              JSON.stringify(child.dependsOn),
+              now(),
+            ) as Row,
+          ),
+        )
+        db.exec('COMMIT')
+        return created
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+
+    listSpecChildren: (specId) =>
+      db
+        .prepare(
+          'SELECT * FROM issues WHERE parent_id = ? ORDER BY position, id',
+        )
+        .all(specId)
+        .map((row) => toIssue(row as Row)),
+
+    listInReviewIssues: (repo) =>
+      db
+        .prepare(
+          "SELECT * FROM issues WHERE repo = ? AND status = 'in-review' ORDER BY id",
+        )
+        .all(repo)
+        .map((row) => toIssue(row as Row)),
+
+    board: (filter = {}) => {
+      const where: string[] = []
+      const params: SQLInputValue[] = []
+      if (filter.repo !== undefined) {
+        where.push('repo = ?')
+        params.push(filter.repo)
+      }
+      if (!filter.allDone) {
+        const cutoff = new Date(clock().getTime() - DONE_WINDOW_MS)
+        where.push(
+          `(status NOT IN (${DONE_STATUSES.map(() => '?').join(', ')}) OR status_changed_at >= ?)`,
+        )
+        params.push(...DONE_STATUSES, cutoff.toISOString())
+      }
+      const issues = db
+        .prepare(
+          `SELECT * FROM issues ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+           ORDER BY created_at, id`,
+        )
+        .all(...params)
+        .map((row) => toIssue(row as Row))
+      const columns = Object.fromEntries(
+        BOARD_COLUMNS.map((column) => [column, [] as IssueRecord[]]),
+      ) as Record<BoardColumn, IssueRecord[]>
+      for (const issue of issues)
+        columns[STATUS_COLUMN[issue.status]].push(issue)
+      columns.done.sort(
+        (a, b) =>
+          b.statusChangedAt.localeCompare(a.statusChangedAt) || b.id - a.id,
+      )
+      return columns
+    },
+
+    appendActivity: (activity) =>
+      toActivity(
+        db
+          .prepare(
+            `INSERT INTO issue_activity (issue_id, job_id, kind, body, at)
+             VALUES (?, ?, ?, ?, ?) RETURNING *`,
+          )
+          .get(
+            activity.issueId,
+            activity.jobId,
+            activity.kind,
+            activity.body,
+            now(),
+          ) as Row,
+      ),
+
+    listActivity: (issueId, filter = {}) => {
+      const kinds = filter.kinds
+      const byKind =
+        kinds === undefined
+          ? ''
+          : `AND kind IN (${kinds.map(() => '?').join(', ') || 'NULL'})`
+      return db
+        .prepare(
+          `SELECT * FROM issue_activity WHERE issue_id = ? ${byKind} ORDER BY id`,
+        )
+        .all(issueId, ...(kinds ?? []))
+        .map((row) => toActivity(row as Row))
     },
 
     close: () => db.close(),

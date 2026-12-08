@@ -87,3 +87,78 @@ export type RunJobPayload =
   | { readonly kind: 'implement'; readonly issue: number }
   | { readonly kind: 'explore' }
   | { readonly kind: 'spec'; readonly issue?: number }
+
+/**
+ * Where an issue stands. Every change is a compare-and-set, by the daemon or
+ * the dashboard.
+ *
+ * - `hold`: parked by the operator.
+ * - `explore`: waiting for the explore batch.
+ * - `ready`: waiting for implement.
+ * - `spec`: a spec with work left.
+ * - `queued`: a spec child waiting on the frontier.
+ * - `in-progress`: a job holds it.
+ * - `in-review`: its PR is open.
+ * - `blocked`: a job failed or was interrupted.
+ * - `needs-human`: explore or the factory stopped here.
+ * - `done`: PR merged, or spec drained.
+ * - `wontfix`, `duplicate`: closed without being built.
+ */
+export type IssueStatus =
+  | 'hold'
+  | 'explore'
+  | 'ready'
+  | 'spec'
+  | 'queued'
+  | 'in-progress'
+  | 'in-review'
+  | 'blocked'
+  | 'needs-human'
+  | 'done'
+  | 'wontfix'
+  | 'duplicate'
+
+export type IssueRecord = {
+  /** Global across repos. Shown as `LOC-<id>`. */
+  readonly id: number
+  readonly repo: string
+  readonly title: string
+  readonly description: string
+  readonly status: IssueStatus
+  /** The spec, for spec children. */
+  readonly parentId: number | null
+  /** The child's place in its spec's queue. Null unless a spec child. */
+  readonly position: number | null
+  /** Positions of the spec's children this one waits on. */
+  readonly dependsOn: readonly number[]
+  readonly duplicateOf: number | null
+  readonly prNumber: number | null
+  readonly createdAt: string
+  readonly updatedAt: string
+  /** When the status last changed. The board's Done window counts from it. */
+  readonly statusChangedAt: string
+}
+
+/**
+ * - `finding`: explore output, which goes to implementers.
+ * - `status`: progress notes.
+ * - `error`: a failed job, with the job id, reason and log tail.
+ */
+export type ActivityKind = 'finding' | 'status' | 'error'
+
+/** What the factory did on an issue. Only the daemon writes these. */
+export type ActivityRecord = {
+  readonly id: number
+  readonly issueId: number
+  /** The job that wrote it, if any. */
+  readonly jobId: string | null
+  readonly kind: ActivityKind
+  readonly body: string
+  readonly at: string
+}
+
+export type BoardColumn =
+  'queue' | 'in-progress' | 'in-review' | 'needs-attention' | 'done'
+
+/** The board's columns in order, each with its issues. */
+export type Board = { readonly [C in BoardColumn]: readonly IssueRecord[] }

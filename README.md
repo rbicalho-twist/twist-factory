@@ -35,7 +35,8 @@ factory keeps, stopping and crashes, and what the agents can reach.
 ```sh
 npm test         # the factory's unit tests (Vitest)
 npm run lint     # typecheck and lint
-npm run dev      # the dashboard's dev server
+npm run dashboard  # the dashboard, on http://127.0.0.1:3000
+npm run dev      # the dashboard's dev server, on every interface
 ```
 
 The app is Next.js 16, React 19, TypeScript, Tailwind 4, Shadcn with Base

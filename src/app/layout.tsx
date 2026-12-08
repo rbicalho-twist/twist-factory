@@ -18,8 +18,8 @@ const geistMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'Nextjs Starter',
-  description: 'Nextjs Starter Project',
+  title: 'Twist Factory',
+  description: 'What the factory is building, waiting on and has finished.',
 }
 
 const RootLayout = ({

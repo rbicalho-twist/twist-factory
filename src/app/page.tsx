@@ -1,22 +1,15 @@
-import Link from 'next/link'
-
+import { Board } from '@/components/board'
 import { Container } from '@/components/container'
+import { NewIssueDialog } from '@/components/new-issue-dialog'
 
 const HomePage = () => {
   return (
-    <Container className="mt-5">
-      <p className="text-muted-foreground mt-3 text-base leading-relaxed">
-        An opinionated starter template for building full-stack Next.js apps.
-        <br />
-        For more information, please visit the{' '}
-        <Link
-          href="https://github.com/rbika/nextjs-starter"
-          className="text-foreground hover:text-primary hover:underline"
-        >
-          Github repository
-        </Link>
-        .
-      </p>
+    <Container className="mt-5 space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Board</h2>
+        <NewIssueDialog />
+      </div>
+      <Board />
     </Container>
   )
 }
