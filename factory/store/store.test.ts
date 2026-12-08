@@ -517,6 +517,52 @@ describe('issues', () => {
     expect(store.getIssue(first.id)?.status).toBe('ready')
   })
 
+  it('lists the explore issues waiting for the explore batch, apart from the ready ones', () => {
+    const explored = fileIssue('Explore me')
+    fileIssue('Build me')
+    store.setIssueStatus(explored.id, 'ready', 'explore')
+    expect(store.listWaitingIssues('explore').map(({ id }) => id)).toEqual([
+      explored.id,
+    ])
+    expect(
+      store.listWaitingIssues('implement').map(({ id }) => id),
+    ).not.toContain(explored.id)
+  })
+
+  it("lists a repo's open issues, oldest first, leaving out the finished ones", () => {
+    store.addRepo({ repo: 'acme/api' })
+    const open = fileIssue('Open')
+    fileIssue('Elsewhere', 'acme/api')
+    const parked = fileIssue('Parked')
+    const done = fileIssue('Done')
+    const dropped = fileIssue('Dropped')
+    store.setIssueStatus(parked.id, 'ready', 'hold')
+    store.setIssueStatus(done.id, 'ready', 'done')
+    store.setIssueStatus(dropped.id, 'ready', 'wontfix')
+    expect(store.listOpenIssues('Acme/Web').map(({ id }) => id)).toEqual([
+      open.id,
+      parked.id,
+    ])
+  })
+
+  it('marks an issue a duplicate of another, as a compare-and-set', () => {
+    const survivor = fileIssue('Survivor')
+    const copy = fileIssue('Copy')
+    store.setIssueStatus(copy.id, 'ready', 'in-progress')
+    expect(store.markIssueDuplicate(copy.id, 'ready', survivor.id)).toBe(false)
+    expect(store.getIssue(copy.id)).toMatchObject({
+      status: 'in-progress',
+      duplicateOf: null,
+    })
+    expect(store.markIssueDuplicate(copy.id, 'in-progress', survivor.id)).toBe(
+      true,
+    )
+    expect(store.getIssue(copy.id)).toMatchObject({
+      status: 'duplicate',
+      duplicateOf: survivor.id,
+    })
+  })
+
   it('lists every issue in a status, in any repo', () => {
     store.addRepo({ repo: 'acme/api' })
     const web = fileIssue('Web')

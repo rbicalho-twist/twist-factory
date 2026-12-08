@@ -1,7 +1,7 @@
 import type { Gh } from './gh'
 import { LABEL } from './labels'
 import { itemKey } from './select'
-import { retryHint } from './store/issues'
+import { exploreRetryHint, retryHint } from './store/issues'
 import type { Store } from './store/store'
 import type { IssueRecord, JobRecord } from './store/types'
 import { STATUS_MARKER } from './ticket'
@@ -78,22 +78,23 @@ export const sweepStaleIssues = (
   store: Store,
   abandoned: readonly JobRecord[],
 ): IssueRecord[] => {
-  // Only implement jobs hold local issues; explore and spec batches still
-  // number GitHub issues, which share the `{ issue }` shape.
+  // Implement and explore jobs hold local issues; spec batches still number
+  // GitHub issues, which share the `{ issue }` shape.
   const holders = new Map(
     abandoned
-      .filter(({ kind }) => kind === 'implement')
-      .flatMap((job) => job.items.map((item) => [itemKey(item), job.id])),
+      .filter(({ kind }) => kind === 'implement' || kind === 'explore')
+      .flatMap((job) => job.items.map((item) => [itemKey(item), job])),
   )
   return store.listIssuesInStatus('in-progress').filter((issue) => {
     if (!store.setIssueStatus(issue.id, 'in-progress', 'blocked')) return false
-    const jobId = holders.get(itemKey({ issue: issue.id })) ?? null
-    const run = jobId === null ? 'it was' : `job \`${jobId}\` was`
+    const job = holders.get(itemKey({ issue: issue.id }))
+    const run = job === undefined ? 'it was' : `job \`${job.id}\` was`
+    const retry = job?.kind === 'explore' ? exploreRetryHint : retryHint(issue)
     store.appendActivity({
       issueId: issue.id,
-      jobId,
+      jobId: job?.id ?? null,
       kind: 'error',
-      body: `The factory stopped while ${run} working on this, so that run was lost. ${retryHint(issue)}`,
+      body: `The factory stopped while ${run} working on this, so that run was lost. ${retry}`,
     })
     return true
   })

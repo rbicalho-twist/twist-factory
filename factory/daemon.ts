@@ -21,7 +21,7 @@ import {
 import type { Settings } from './settings'
 import { say, sleep } from './shell'
 import {
-  addReadyIssues,
+  addStoreIssues,
   isIssueStillReady,
   isStillWanted,
   takeSnapshot,
@@ -33,12 +33,12 @@ import { sweepStale, sweepStaleIssues } from './sweep'
 import { pruneOldWorktrees } from './workspace'
 
 // The daemon: poll the labels across every active repo, and the store for
-// `ready` issues, run what they ask for, poll again. Each tick also checks
-// the PRs of `in-review` issues, and moves those merged or closed. It runs
-// up to `concurrency` jobs at once (one by default); every job has its own
-// worktree, port, run dir and process group, so more than one needs nothing
-// else. After a job ends it polls at once, and idles only when there was
-// nothing to do.
+// `ready` and `explore` issues, run what they ask for, poll again. Each
+// tick also checks the PRs of `in-review` issues, and moves those merged or
+// closed. It runs up to `concurrency` jobs at once (one by default); every
+// job has its own worktree, port, run dir and process group, so more than
+// one needs nothing else. After a job ends it polls at once, and idles only
+// when there was nothing to do.
 //
 // The registry is read afresh every tick, so a repo added, paused or
 // resumed with `factory repo` counts from the next one. Ticks that do
@@ -73,7 +73,12 @@ export const describeJob = (job: Job): string => {
     return `${job.kind} ${job.repo} ${formatIssueId(job.item.issue)}`
   }
   if (!isBatchJob(job)) return `${job.kind} ${job.repo}#${itemNumber(job.item)}`
-  const items = job.items.map((item) => `#${itemNumber(item)}`)
+  // A spec job's items are still GitHub issues; an explore batch's are local.
+  const items = job.items.map((item) =>
+    job.kind === 'explore'
+      ? formatIssueId(itemNumber(item))
+      : `#${itemNumber(item)}`,
+  )
   return `${job.kind} ${job.repo} [${items.join(', ')}]`
 }
 
@@ -349,10 +354,10 @@ export const watch = async (
       const selection: Selection = {
         repos,
         // Read afresh each pick: a job claims its issue as it starts.
-        snapshot: addReadyIssues(
-          taken.snapshot,
-          store.listWaitingIssues('implement'),
-        ),
+        snapshot: addStoreIssues(taken.snapshot, {
+          implement: store.listWaitingIssues('implement'),
+          explore: store.listWaitingIssues('explore'),
+        }),
         cursor,
         busy: [...running.values()].map(({ job }) => job),
         idle: [...idleJobs.values()].map(({ job }) => job),
@@ -371,9 +376,11 @@ export const watch = async (
           )
         continue
       }
-      if (job.kind === 'implement') {
-        // The store is never stale: the next pick reads it again.
-        if (!isIssueStillReady(store.getIssue, job)) continue
+      if (job.kind === 'implement' || job.kind === 'explore') {
+        // The store is never stale: the next pick reads it again. An
+        // explore job claims whatever is still waiting when it starts.
+        if (job.kind === 'implement' && !isIssueStillReady(store.getIssue, job))
+          continue
         cursor = next
         if (repo) start(repo, job)
         continue

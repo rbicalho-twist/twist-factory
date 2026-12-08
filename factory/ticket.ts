@@ -34,11 +34,6 @@ export const trustedComments = (
       !comment.body.includes(STATUS_MARKER),
   )
 
-export const withTrustedComments = <T extends Issue>(issue: T): T => ({
-  ...issue,
-  comments: trustedComments(issue.comments ?? []),
-})
-
 export const renderTicket = (issue: Issue): string => {
   const comments = trustedComments(issue.comments ?? [])
   const head = `# ${issue.title}\n\n${issue.body}`

@@ -48,11 +48,13 @@ export type SingleJob =
  * and moves the first one with work on by one step.
  */
 export type BatchJob = {
-  readonly kind: 'explore' | 'spec'
-  /** The repo as registered. */
-  readonly repo: string
-  readonly items: readonly IssueRef[]
-}
+  readonly [K in 'explore' | 'spec']: {
+    readonly kind: K
+    /** The repo as registered. */
+    readonly repo: string
+    readonly items: readonly IssueRef[]
+  }
+}['explore' | 'spec']
 
 export type Job = SingleJob | BatchJob
 

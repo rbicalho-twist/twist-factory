@@ -41,7 +41,7 @@ const USAGE = `Usage:
                                                issues until Ctrl-C
   factory run <owner/name> review <pr>         run one job now, then exit
   factory run <owner/name> implement <LOC-n>   build a ready local issue (LOC-42 or 42)
-  factory run <owner/name> explore             explore every open agent:explore issue
+  factory run <owner/name> explore             explore every local issue set to explore
   factory run <owner/name> spec [<issue>]      move one spec on by a step (by default the
                                                first agent:implement-spec issue with work)
   factory repo …                               manage the registry (factory repo --help)

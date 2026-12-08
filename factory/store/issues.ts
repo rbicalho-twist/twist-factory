@@ -56,6 +56,10 @@ export const queueStatus = (
 export const retryHint = (issue: Pick<IssueRecord, 'parentId'>): string =>
   `Set it back to \`${queueStatus(issue)}\` on the dashboard to retry.`
 
+/** How the operator retries an issue an explore batch left `blocked`. */
+export const exploreRetryHint =
+  'Set it back to `explore` on the dashboard to retry.'
+
 /** Reads an issue from the store. */
 export type IssueReader = (id: number) => IssueRecord | undefined
 

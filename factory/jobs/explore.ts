@@ -8,11 +8,11 @@ import {
   type Plan,
   type PlanEntry,
 } from '../explore-plan'
-import { attachFlags, attempt } from '../gh'
-import { LABEL } from '../labels'
+import { attempt, errorText } from '../gh'
 import { issueRefs } from '../select'
 import { sleep } from '../shell'
-import { withTrustedComments, type Issue } from '../ticket'
+import { exploreRetryHint, formatIssueId } from '../store/issues'
+import type { IssueRecord } from '../store/types'
 import {
   cleanUpWorktree,
   createWorkspace,
@@ -26,78 +26,63 @@ import {
   noteFailure,
   prepareDefaultBranch,
   runRepoAgent,
-  status,
   type Deps,
   type JobResult,
 } from './context'
 
-// `agent:explore` on any issue explores EVERY open issue in the repo
-// carrying it, as one batch. Two phases: the agent reads and hands back a
-// plan; then the factory checks the plan, and only then writes. The agent
-// posts nothing itself. A plan that breaks any rule is refused whole, and the
-// batch is marked `agent:blocked`.
+// Every `explore` issue in the repo, explored as one batch. The job claims
+// each with a compare-and-set from `explore` to `in-progress`, skipping any
+// the operator moved first. Two phases: the agent reads the batch, the
+// repo's other open issues and the code, and hands back a plan; then the
+// factory checks the plan, and only then writes. Each issue gets its
+// findings as a `finding` entry, which the implementer reads, and moves to
+// `ready`, `needs-human` or `duplicate`. A plan that breaks any rule is
+// refused whole, and the batch is `blocked`.
 
 export const EXPLORE_TIMEOUT_MINUTES = 45
 
-/** Labels often go on several issues at once. Let them all land before listing. */
+/** The operator may move several issues to `explore` in a row. Let them all land before listing. */
 const SETTLE_MS = 5_000
 
-type BatchIssue = Issue & { readonly number: number }
+const names = (ids: readonly number[]): string =>
+  ids.map(formatIssueId).join(', ')
 
-const listBatch = (deps: Deps): Promise<BatchIssue[]> =>
-  deps.gh.json<BatchIssue[]>([
-    'issue',
-    'list',
-    '--state',
-    'open',
-    '--label',
-    LABEL.explore,
-    '--limit',
-    '100',
-    '--json',
-    'number,title,body,createdAt,comments',
-  ])
+/** Claims every `explore` issue in the job's repo, oldest first. Returns those it won. */
+const claimBatch = (deps: Deps): IssueRecord[] =>
+  deps.store
+    .listWaitingIssues('explore')
+    .filter(({ repo }) => repo.toLowerCase() === deps.repo.repo.toLowerCase())
+    .filter(({ id }) => deps.store.setIssueStatus(id, 'explore', 'in-progress'))
+    .map((issue) => ({ ...issue, status: 'in-progress' }))
 
-const closeAsDuplicate = (deps: Deps, issue: number): Promise<string> =>
-  deps.gh.text([
-    'api',
-    '--method',
-    'PATCH',
-    `repos/${deps.gh.repo}/issues/${issue}`,
-    '-f',
-    'state=closed',
-    '-f',
-    'state_reason=duplicate',
-    '--silent',
-  ])
-
-const applyEntry = async (deps: Deps, ws: Workspace, entry: PlanEntry) => {
-  const target = { kind: 'issue', number: entry.number } as const
-  // Not a status line: these findings are what the implementer most needs to read.
-  writeRunFile(
-    ws,
-    `comment-${entry.number}.md`,
-    `${entry.comment ?? ''}\n\n---\n\n_${nextStepText(entry)}_ Explored ${jobRef(deps, ws)}.\n`,
-  )
-  await deps.gh.text([
-    'issue',
-    'comment',
-    String(entry.number),
-    '--body-file',
-    runFile(ws, `comment-${entry.number}.md`),
-    // This issue's screenshots, evidence/<n>-*.png.
-    ...attachFlags(ws.evidenceDir, `${entry.number}-`),
-  ])
+/** Records the entry's findings, then moves the issue on. */
+const applyEntry = (deps: Deps, ws: Workspace, entry: PlanEntry): void => {
+  const name = formatIssueId(entry.id)
+  deps.store.appendActivity({
+    issueId: entry.id,
+    jobId: ws.id,
+    kind: 'finding',
+    body: entry.findings ?? '',
+  })
   const step = nextStep(entry)
-  if (step.kind === 'duplicate') {
-    await deps.gh.labels(target, { remove: [LABEL.inProgress] })
-    await closeAsDuplicate(deps, entry.number)
-    ws.log.line(`#${entry.number}: closed as a duplicate of #${step.of}.`)
+  const moved =
+    step.status === 'duplicate'
+      ? deps.store.markIssueDuplicate(entry.id, 'in-progress', step.of)
+      : deps.store.setIssueStatus(entry.id, 'in-progress', step.status)
+  if (!moved) {
+    ws.log.line(
+      `${name} was no longer in progress, so it was left where it is.`,
+      'warn',
+    )
     return
   }
-  const next = step.kind === 'implement' ? LABEL.implement : LABEL.needsAHuman
-  await deps.gh.labels(target, { remove: [LABEL.inProgress], add: [next] })
-  ws.log.line(`#${entry.number}: ${entry.tag}, labelled ${next}.`)
+  deps.store.appendActivity({
+    issueId: entry.id,
+    jobId: ws.id,
+    kind: 'status',
+    body: `${nextStepText(entry)} Explored ${jobRef(deps, ws)}.`,
+  })
+  ws.log.line(`${name}: ${entry.tag}, moved to ${step.status}.`)
 }
 
 const readPlan = (ws: Workspace): Plan | null => {
@@ -111,11 +96,13 @@ const exploreBatch = async (
   deps: Deps,
   ws: Workspace,
   batch: readonly number[],
+  others: readonly number[],
+  applied: Set<number>,
 ): Promise<void> => {
   const prepared = await prepareDefaultBranch(deps, ws)
   await runRepoAgent(deps, ws, prepared, 'explore/explore.ts')
   const plan = readPlan(ws)
-  const problems = planProblems(plan, batch)
+  const problems = planProblems(plan, batch, others)
   if (!plan || problems.length > 0) {
     throw new Error(
       `Refusing the plan. Nothing was written.\n${problems.join('\n')}`,
@@ -123,81 +110,114 @@ const exploreBatch = async (
   }
   // Once writing starts it finishes, Ctrl-C or not: half a plan applied is
   // harder to read than a whole one.
-  for (const entry of applyOrder(plan)) await applyEntry(deps, ws, entry)
+  for (const entry of applyOrder(plan)) {
+    applyEntry(deps, ws, entry)
+    applied.add(entry.id)
+  }
 }
 
 /** Only the issues apply did not get to. One it did is already moved on. */
-const blockUnfinished = async (
+const blockUnfinished = (
   deps: Deps,
-  ws: Workspace,
   batch: readonly number[],
-): Promise<void> => {
-  for (const issue of batch) {
-    const { state, labels } = await deps.gh.json<{
-      state: string
-      labels: { name: string }[]
-    }>(['issue', 'view', String(issue), '--json', 'state,labels'])
-    if (state !== 'OPEN') continue
-    if (!labels.some(({ name }) => name === LABEL.inProgress)) continue
-    const target = { kind: 'issue', number: issue } as const
-    await deps.gh.labels(target, { add: [LABEL.blocked] })
-    await deps.gh.comment(
-      target,
-      status(
-        `Explore run **failed** ${jobRef(deps, ws)}. Labelled \`agent:blocked\`. Re-add \`agent:explore\` to retry.${logTail(ws)}\n\n`,
-      ),
-    )
+  applied: ReadonlySet<number>,
+  body: string,
+  jobId: string | null,
+): void => {
+  for (const id of batch) {
+    if (applied.has(id)) continue
+    if (!deps.store.setIssueStatus(id, 'in-progress', 'blocked')) continue
+    deps.store.appendActivity({ issueId: id, jobId, kind: 'error', body })
   }
 }
 
-/** Explores the repo's `agent:explore` batch. Nothing to do when the batch was empty by the time it was listed. */
+/** The batch as the agent reads it, with what earlier runs found. */
+const batchFile = (deps: Deps, issues: readonly IssueRecord[]) =>
+  issues.map(({ id, title, description, createdAt }) => ({
+    id,
+    title,
+    description,
+    createdAt,
+    findings: deps.store
+      .listActivity(id, { kinds: ['finding'] })
+      .map(({ body }) => body),
+  }))
+
+/** Explores the repo's `explore` issues. Nothing to do when there were none left to claim. */
 export const exploreIssues = async (deps: Deps): Promise<JobResult> => {
   await sleep(SETTLE_MS)
-  const issues = await listBatch(deps)
+  const issues = claimBatch(deps)
   if (issues.length === 0) return 'nothing-to-do'
-  const batch = issues.map(({ number }) => number).sort((a, b) => a - b)
-  const ws = createWorkspace(deps.settings, deps.store, {
-    repo: deps.repo.repo,
-    kind: 'explore',
-    items: issueRefs(batch),
-    name: 'explore',
-    timeoutMinutes: EXPLORE_TIMEOUT_MINUTES,
-  })
+  const batch = issues.map(({ id }) => id)
+  let ws: Workspace
+  try {
+    ws = createWorkspace(deps.settings, deps.store, {
+      repo: deps.repo.repo,
+      kind: 'explore',
+      items: issueRefs(batch),
+      name: 'explore',
+      timeoutMinutes: EXPLORE_TIMEOUT_MINUTES,
+    })
+  } catch (error) {
+    // No job, so no log: the batch must not wait in progress for a restart.
+    blockUnfinished(
+      deps,
+      batch,
+      new Set(),
+      `The explorer could not start on \`${deps.settings.hostname}\`: ${errorText(error)} ${exploreRetryHint}`,
+      null,
+    )
+    throw error
+  }
   ws.log.line(
-    `Starting: explore ${deps.repo.repo} [${batch.join(',')}] as job ${ws.id}`,
+    `Starting: explore ${deps.repo.repo} [${names(batch)}] as job ${ws.id}`,
   )
-  // Titles and bodies go straight into a file the agent reads.
+  const others = deps.store
+    .listOpenIssues(deps.repo.repo)
+    .filter(({ id }) => !batch.includes(id))
+  // Titles and descriptions go straight into files the agent reads.
   writeRunFile(
     ws,
     'issues.json',
-    JSON.stringify(issues.map(withTrustedComments), null, 2),
+    JSON.stringify(batchFile(deps, issues), null, 2),
   )
+  writeRunFile(
+    ws,
+    'open-issues.json',
+    JSON.stringify(
+      others.map(({ id, title, description, status }) => ({
+        id,
+        title,
+        description,
+        status,
+      })),
+      null,
+      2,
+    ),
+  )
+  const applied = new Set<number>()
   let ended: { status: 'succeeded' | 'blocked' | 'failed'; outcome: string }
   try {
-    for (const issue of batch) {
-      await deps.gh.labels(
-        { kind: 'issue', number: issue },
-        { remove: [LABEL.explore, LABEL.blocked], add: [LABEL.inProgress] },
-      )
-    }
-    await exploreBatch(deps, ws, batch)
-    ended = {
-      status: 'succeeded',
-      outcome: `Explored ${batch.map((n) => `#${n}`).join(', ')}`,
-    }
+    await exploreBatch(
+      deps,
+      ws,
+      batch,
+      others.map(({ id }) => id),
+      applied,
+    )
+    ended = { status: 'succeeded', outcome: `Explored ${names(batch)}` }
   } catch (error) {
     ended = noteFailure(deps, ws, error)
-    await attempt(ws.log, 'Marking the batch blocked', () =>
-      blockUnfinished(deps, ws, batch),
-    )
-  }
-  for (const issue of batch) {
-    await attempt(ws.log, `Removing in-progress from #${issue}`, () =>
-      deps.gh.labels(
-        { kind: 'issue', number: issue },
-        { remove: [LABEL.inProgress] },
-      ),
-    )
+    const { outcome } = ended
+    await attempt(ws.log, 'Marking the batch blocked', async () => {
+      blockUnfinished(
+        deps,
+        batch,
+        applied,
+        `Explore run failed ${jobRef(deps, ws)}. ${outcome} ${exploreRetryHint}${logTail(ws)}`,
+        ws.id,
+      )
+    })
   }
   await cleanUpWorktree(ws, ended.status === 'succeeded')
   ws.log.line(`Finished: ${ended.status}. ${ended.outcome}`)

@@ -7,7 +7,10 @@ export const explorePlanSchema = z
     issues: z
       .array(
         z.strictObject({
-          number: z.number().int().describe('The issue this entry is for.'),
+          id: z
+            .number()
+            .int()
+            .describe('The id of the issue this entry is for: 42 for LOC-42.'),
           tag: z
             .enum(['easy-call', 'needs-a-human', 'blocked'])
             .describe(
@@ -18,12 +21,14 @@ export const explorePlanSchema = z
             .int()
             .optional()
             .describe(
-              'Only on a duplicate: the oldest issue in the batch it duplicates. That issue survives. Leave it out when this issue survives.',
+              'Only on a duplicate: the id of the issue it duplicates, the oldest surviving one in the batch or any issue in open-issues.json. That issue survives. Leave it out when this issue survives.',
             ),
-          comment: z
+          findings: z
             .string()
             .min(1)
-            .describe('The Markdown comment to post on the issue, as-is.'),
+            .describe(
+              'The Markdown findings to record on the issue, as-is. The implementer reads them.',
+            ),
         }),
       )
       .describe('One entry per issue in the batch. Every issue exactly once.'),

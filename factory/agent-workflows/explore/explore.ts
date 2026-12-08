@@ -10,7 +10,7 @@ import { explorePlanSchema } from './plan-schema'
 
 // The agent reads the batch and the code, and writes nothing but
 // screenshots. It hands back a plan; the factory checks it and only then
-// posts the comments, closes the duplicates and moves the labels.
+// records the findings and moves each issue on.
 const result = await runWithExtraction({
   name: 'explore',
   agent: claudeAgent(),

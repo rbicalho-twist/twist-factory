@@ -181,12 +181,28 @@ describe('sweepStaleIssues', () => {
     ])
   })
 
-  it('names only an implement job as the holder, not an explore batch on the same number', () => {
+  it('names an explore batch as the holder, and tells its issues to go back to explore', () => {
     const held = inProgress('Held')
     store.startJob({
       id: 'explore-1',
       repo: 'acme/web',
       kind: 'explore',
+      items: [{ issue: held.id }],
+    })
+    sweepStaleIssues(store, store.abandonRunningJobs('Stopped.'))
+    const [entry] = store.listActivity(held.id)
+    expect(entry).toMatchObject({ kind: 'error', jobId: 'explore-1' })
+    expect(entry.body).toContain(
+      'Set it back to `explore` on the dashboard to retry.',
+    )
+  })
+
+  it('names no spec job as the holder: its items are still GitHub issues', () => {
+    const held = inProgress('Held')
+    store.startJob({
+      id: 'spec-1',
+      repo: 'acme/web',
+      kind: 'spec',
       items: [{ issue: held.id }],
     })
     sweepStaleIssues(store, store.abandonRunningJobs('Stopped.'))

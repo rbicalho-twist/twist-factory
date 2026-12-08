@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  addReadyIssues,
+  addStoreIssues,
   isIssueStillReady,
   isStillWanted,
   takeSnapshot,
@@ -38,20 +38,15 @@ const fakeGh = (answer: (call: Call) => unknown) => {
 const repos = ['acme/a', 'acme/b']
 
 describe('takeSnapshot', () => {
-  it('makes one search per trigger label across every repo, and none for agent:implement', async () => {
+  it('makes one search per trigger label across every repo, and none for agent:implement or agent:explore', async () => {
     const { gh, calls } = fakeGh(() => [])
     await takeSnapshot(gh, repos)
     expect(calls.map(({ args }) => args.slice(0, 2).join(' '))).toEqual([
       'search prs',
       'search issues',
-      'search issues',
     ])
     const labels = calls.map(({ args }) => args[args.indexOf('--label') + 1])
-    expect(labels).toEqual([
-      'agent:review',
-      'agent:explore',
-      'agent:implement-spec',
-    ])
+    expect(labels).toEqual(['agent:review', 'agent:implement-spec'])
     for (const { args } of calls) {
       expect(args).toEqual(
         expect.arrayContaining(['--state', 'open', '--repo', 'acme/a']),
@@ -66,10 +61,7 @@ describe('takeSnapshot', () => {
       if (label === 'agent:review') {
         return [searchResult('acme/b', 4, 'agent:review')]
       }
-      if (label === 'agent:implement-spec') {
-        return [searchResult('acme/b', 1, 'agent:implement-spec')]
-      }
-      return [searchResult('acme/a', 3, 'agent:explore')]
+      return [searchResult('acme/b', 1, 'agent:implement-spec')]
     })
     const { snapshot, source } = await takeSnapshot(gh, repos)
     expect(source).toBe('search')
@@ -78,9 +70,7 @@ describe('takeSnapshot', () => {
       4,
     ])
     expect(snapshot.get('acme/b')?.implement).toEqual([])
-    expect(snapshot.get('acme/a')?.explore.map(({ number }) => number)).toEqual(
-      [3],
-    )
+    expect(snapshot.get('acme/a')?.explore).toEqual([])
     expect(snapshot.get('acme/b')?.spec.map(({ number }) => number)).toEqual([
       1,
     ])
@@ -110,10 +100,8 @@ describe('takeSnapshot', () => {
       ),
     ).toEqual([
       'acme/a pr agent:review',
-      'acme/a issue agent:explore',
       'acme/a issue agent:implement-spec',
       'acme/b pr agent:review',
-      'acme/b issue agent:explore',
       'acme/b issue agent:implement-spec',
     ])
   })
@@ -174,13 +162,18 @@ describe('isStillWanted', () => {
     it("lists the trigger label in the job's repo", async () => {
       const { gh, calls } = labelled(listed(3))
       await isStillWanted(gh, {
-        kind: 'explore',
+        kind: 'spec',
         repo: 'acme/b',
         items: [{ issue: 3 }],
       })
       expect(calls[0]).toMatchObject({ repo: 'acme/b' })
       expect(calls[0].args).toEqual(
-        expect.arrayContaining(['issue', 'list', '--label', 'agent:explore']),
+        expect.arrayContaining([
+          'issue',
+          'list',
+          '--label',
+          'agent:implement-spec',
+        ]),
       )
     })
 
@@ -188,7 +181,7 @@ describe('isStillWanted', () => {
       const { gh } = labelled(listed(3), listed(5), listed(8))
       expect(
         await isStillWanted(gh, {
-          kind: 'explore',
+          kind: 'spec',
           repo: 'acme/a',
           items: [{ issue: 3 }, { issue: 5 }],
         }),
@@ -199,7 +192,7 @@ describe('isStillWanted', () => {
       const { gh } = labelled(listed(3))
       expect(
         await isStillWanted(gh, {
-          kind: 'explore',
+          kind: 'spec',
           repo: 'acme/a',
           items: [{ issue: 3 }, { issue: 5 }],
         }),
@@ -248,16 +241,19 @@ const issue = (
   statusChangedAt: '2026-12-08T10:00:00.000Z',
 })
 
-describe('addReadyIssues', () => {
+describe('addStoreIssues', () => {
   it("puts the store's ready issues in each active repo's implement queue, in any case", async () => {
     const { gh } = fakeGh(() => [])
     const { snapshot } = await takeSnapshot(gh, repos)
-    const merged = addReadyIssues(snapshot, [
-      issue(4, 'Acme/A'),
-      issue(2, 'acme/a'),
-      issue(5, 'acme/b'),
-      issue(6, 'acme/paused'),
-    ])
+    const merged = addStoreIssues(snapshot, {
+      implement: [
+        issue(4, 'Acme/A'),
+        issue(2, 'acme/a'),
+        issue(5, 'acme/b'),
+        issue(6, 'acme/paused'),
+      ],
+      explore: [],
+    })
     expect(merged.get('acme/a')?.implement).toEqual([
       { number: 4, labels: [] },
       { number: 2, labels: [] },
@@ -265,6 +261,21 @@ describe('addReadyIssues', () => {
     expect(merged.get('acme/b')?.implement).toEqual([{ number: 5, labels: [] }])
     expect(merged.has('acme/paused')).toBe(false)
     expect(snapshot.get('acme/a')?.implement).toEqual([])
+  })
+
+  it("puts the store's explore issues in each active repo's explore batch", async () => {
+    const { gh } = fakeGh(() => [])
+    const { snapshot } = await takeSnapshot(gh, repos)
+    const merged = addStoreIssues(snapshot, {
+      implement: [],
+      explore: [issue(7, 'acme/b', 'explore'), issue(8, 'acme/b', 'explore')],
+    })
+    expect(merged.get('acme/b')?.explore).toEqual([
+      { number: 7, labels: [] },
+      { number: 8, labels: [] },
+    ])
+    expect(merged.get('acme/b')?.implement).toEqual([])
+    expect(snapshot.get('acme/b')?.explore).toEqual([])
   })
 })
 

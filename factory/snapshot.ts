@@ -3,13 +3,14 @@ import {
   batchNumbers,
   isBatchJob,
   itemNumber,
+  type BatchJob,
   type Item,
-  type Job,
   type RepoItems,
   type SingleJob,
   type Snapshot,
 } from './select'
 import { implementProblem, type IssueReader } from './store/issues'
+import type { ClaimKind } from './store/store'
 import type { IssueRecord } from './store/types'
 
 // One look at the trigger labels across every active repo. It costs one
@@ -19,8 +20,8 @@ import type { IssueRecord } from './store/types'
 // fails, or when the item it picked turns out not to carry its label any
 // more.
 //
-// Implement work is not on GitHub: it is the store's `ready` issues, which
-// the daemon adds to the snapshot with `addReadyIssues`.
+// Implement and explore work is not on GitHub: it is the store's `ready`
+// and `explore` issues, which the daemon adds with `addStoreIssues`.
 
 /** `gh`, as `ghText` runs it. Injected for tests. */
 export type GhRun = (
@@ -28,13 +29,17 @@ export type GhRun = (
   options?: { readonly repo?: string },
 ) => Promise<string>
 
+/** The jobs the store's issues ask for. */
+type StoreKind = ClaimKind
+
 /** The jobs GitHub's labels ask for. */
-type GithubKind = Exclude<keyof RepoItems, 'implement'>
+type GithubKind = Exclude<keyof RepoItems, StoreKind>
 
 type ImplementJob = Extract<SingleJob, { kind: 'implement' }>
 
 /** A job whose items carry a trigger label on GitHub. */
-export type GithubJob = Exclude<Job, ImplementJob>
+export type GithubJob =
+  Exclude<SingleJob, ImplementJob> | Extract<BatchJob, { kind: 'spec' }>
 
 type Source = {
   readonly kind: GithubKind
@@ -46,7 +51,6 @@ type Source = {
 
 const SOURCES: readonly Source[] = [
   { kind: 'review', label: LABEL.review, search: 'prs', list: 'pr' },
-  { kind: 'explore', label: LABEL.explore, search: 'issues', list: 'issue' },
   {
     kind: 'spec',
     label: LABEL.implementSpec,
@@ -219,24 +223,31 @@ export const isStillWanted = async (
 }
 
 /**
- * The snapshot with each `ready` issue from the store in its repo's implement
- * queue. Issues in repos the snapshot does not cover (paused, disabled) are
- * left out.
+ * The snapshot with the store's waiting issues added: each `ready` issue in
+ * its repo's implement queue, each `explore` issue in its explore batch.
+ * Issues in repos the snapshot does not cover (paused, disabled) are left
+ * out.
  */
-export const addReadyIssues = (
+export const addStoreIssues = (
   snapshot: Snapshot,
-  issues: readonly IssueRecord[],
+  issues: { readonly [K in StoreKind]: readonly IssueRecord[] },
 ): Snapshot => {
   const merged = new Map(
     [...snapshot].map(([repo, items]) => [
       repo,
-      { ...items, implement: [...items.implement] },
+      {
+        ...items,
+        implement: [...items.implement],
+        explore: [...items.explore],
+      },
     ]),
   )
-  for (const issue of issues) {
-    merged
-      .get(issue.repo.toLowerCase())
-      ?.implement.push({ number: issue.id, labels: [] })
+  for (const kind of ['implement', 'explore'] as const) {
+    for (const issue of issues[kind]) {
+      merged
+        .get(issue.repo.toLowerCase())
+        ?.[kind].push({ number: issue.id, labels: [] })
+    }
   }
   return merged
 }

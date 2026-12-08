@@ -107,7 +107,6 @@ a repo can.
 | Label on                       | Job                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR was opened for, found in the store by PR number (none for a PR the factory did not open). Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
-| `agent:explore`, any issue     | Explores every open issue carrying it as one batch. The agent returns a plan; the factory checks it, then posts findings, closes duplicates and moves each issue to `agent:implement` or `needs-a-human`.                                                                                                                  |
 | `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                                                                                                              |
 
 Implement work is not a label: it is every `ready` issue in the factory's
@@ -121,6 +120,18 @@ it to `blocked`, with an `error` activity entry giving the job id, the
 reason, the log tail and how to retry: set the issue back to `ready` on the
 dashboard. Issues a dead daemon left `in-progress` are moved to `blocked`
 the same way at startup.
+
+Explore work is not a label either: it is every `explore` issue in a repo,
+explored as one batch. The job claims each (`explore` to `in-progress`),
+and the agent reads the batch, the repo's other open issues and the code,
+and returns a plan. The factory checks the plan, then records each issue's
+findings as a `finding` activity entry, which the implementer later reads
+in its ticket. Screenshots stay in the job's run dir, where the findings
+point. An easy call moves to `ready`; anything else to `needs-human`; a
+duplicate of a batch issue or another open issue moves to `duplicate`,
+pointing at the issue it duplicates. A refused plan or failed run moves
+the batch to `blocked` with an `error` entry: set the issues back to
+`explore` on the dashboard to retry.
 
 Each tick the daemon checks the PRs of `in-review` issues, with one `gh pr
 list` per repo that has any. A merged PR moves its issue to `done`. One

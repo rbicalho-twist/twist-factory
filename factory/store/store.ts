@@ -195,9 +195,10 @@ export type NewIssue = {
 }
 
 /** The status each kind of job claims issues from. */
-const CLAIM_FROM = { implement: 'ready' } as const satisfies Partial<
-  Record<JobKind, IssueStatus>
->
+const CLAIM_FROM = {
+  implement: 'ready',
+  explore: 'explore',
+} as const satisfies Partial<Record<JobKind, IssueStatus>>
 
 export type ClaimKind = keyof typeof CLAIM_FROM
 
@@ -283,6 +284,8 @@ export type Store = {
   editIssue: (id: number, patch: IssuePatch) => boolean
   /** Compare-and-set: moves the issue to `to` only if it is still `from`. True if this call won. */
   setIssueStatus: (id: number, from: IssueStatus, to: IssueStatus) => boolean
+  /** Compare-and-set, like `setIssueStatus`: moves the issue to `duplicate`, pointing at `of`. */
+  markIssueDuplicate: (id: number, from: IssueStatus, of: number) => boolean
   /**
    * Moves the oldest issue waiting for this kind of job, in an active repo,
    * to `in-progress`, and returns it. Undefined if there is none.
@@ -295,6 +298,8 @@ export type Store = {
   listWaitingIssues: (kind: ClaimKind) => IssueRecord[]
   /** Every issue in `status`, whatever its repo's state, oldest first. */
   listIssuesInStatus: (status: IssueStatus) => IssueRecord[]
+  /** The repo's issues not yet in the Done column, oldest first. */
+  listOpenIssues: (repo: string) => IssueRecord[]
   setIssuePr: (id: number, prNumber: number) => void
   /** The issue PR `prNumber` in `repo` was opened for. The newest, should two claim it. */
   findIssueByPr: (repo: string, prNumber: number) => IssueRecord | undefined
@@ -673,6 +678,17 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
           .run(to, now(), id, from).changes,
       ) > 0,
 
+    markIssueDuplicate: (id, from, of) =>
+      Number(
+        db
+          .prepare(
+            `UPDATE issues SET status = 'duplicate', duplicate_of = ?1,
+               updated_at = ?2, status_changed_at = ?2
+             WHERE id = ?3 AND status = ?4`,
+          )
+          .run(of, now(), id, from).changes,
+      ) > 0,
+
     claimNextIssue: (kind, filter = {}) => {
       const from = CLAIM_FROM[kind]
       const inRepo = filter.repo === undefined ? '' : 'AND i.repo = ?'
@@ -705,6 +721,16 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
           'SELECT * FROM issues WHERE status = ? ORDER BY created_at, id',
         )
         .all(status)
+        .map((row) => toIssue(row as Row)),
+
+    listOpenIssues: (repo) =>
+      db
+        .prepare(
+          `SELECT * FROM issues
+           WHERE repo = ? AND status NOT IN (${DONE_STATUSES.map(() => '?').join(', ')})
+           ORDER BY created_at, id`,
+        )
+        .all(repo, ...DONE_STATUSES)
         .map((row) => toIssue(row as Row)),
 
     setIssuePr: (id, prNumber) => {

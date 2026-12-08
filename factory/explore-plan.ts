@@ -1,31 +1,41 @@
+import { formatIssueId } from './store/issues'
+
 // The explore run's plan is checked before anything is written. The agent
-// that wrote it has just read a pile of untrusted issues, so a plan that
-// breaks any rule is refused whole: nothing is posted, and the batch is
-// marked `agent:blocked`.
+// that wrote it has just read a pile of issues, so a plan that breaks any
+// rule is refused whole: nothing is recorded, and the batch is `blocked`.
+// Ids are local issue ids, `LOC-<id>`.
 
 export type PlanEntry = {
-  readonly number: number
+  readonly id: number
   readonly tag: string
   readonly duplicate_of?: number | null
-  readonly comment?: string | null
+  readonly findings?: string | null
 }
 
 export type Plan = { readonly issues: readonly PlanEntry[] }
 
 export const KNOWN_TAGS = ['easy-call', 'needs-a-human', 'blocked'] as const
 
-const sameNumbers = (a: readonly number[], b: readonly number[]): boolean => {
-  const left = [...a].sort((x, y) => x - y)
-  const right = [...b].sort((x, y) => x - y)
+const sorted = (ids: readonly number[]): number[] =>
+  [...ids].sort((a, b) => a - b)
+
+const sameIds = (a: readonly number[], b: readonly number[]): boolean => {
+  const left = sorted(a)
+  const right = sorted(b)
   return left.length === right.length && left.every((n, i) => n === right[i])
 }
 
 const isDuplicate = (entry: PlanEntry): boolean => entry.duplicate_of != null
 
-/** Every rule the plan breaks. An empty list means apply it. */
+/**
+ * Every rule the plan breaks. An empty list means apply it. `batch` is the
+ * issues explored; `others` the repo's other open issues, which a batch
+ * issue may duplicate.
+ */
 export const planProblems = (
   plan: Plan | null | undefined,
   batch: readonly number[],
+  others: readonly number[],
 ): string[] => {
   if (!plan || !Array.isArray(plan.issues)) {
     return ['The explore run returned no plan.']
@@ -33,61 +43,69 @@ export const planProblems = (
   const entries = plan.issues
   const problems: string[] = []
   if (
-    !sameNumbers(
-      entries.map(({ number }) => number),
+    !sameIds(
+      entries.map(({ id }) => id),
       batch,
     )
   ) {
     problems.push(
-      `The plan needs exactly one entry for each of [${[...batch].sort((a, b) => a - b).join(',')}].`,
+      `The plan needs exactly one entry for each of ${sorted(batch).map(formatIssueId).join(', ')}.`,
     )
   }
+  const open = new Set(others.filter((id) => !batch.includes(id)))
   for (const entry of entries) {
+    const name = formatIssueId(entry.id)
     if (!(KNOWN_TAGS as readonly string[]).includes(entry.tag)) {
       problems.push(
-        `#${entry.number} has a tag the factory does not know: ${entry.tag}.`,
+        `${name} has a tag the factory does not know: ${entry.tag}.`,
       )
     }
-    if (!/\S/u.test(entry.comment ?? '')) {
-      problems.push(`#${entry.number} has an empty comment.`)
+    if (!/\S/u.test(entry.findings ?? '')) {
+      problems.push(`${name} has empty findings.`)
     }
-    const survivor = entries.find(
-      (other) => other.number === entry.duplicate_of && !isDuplicate(other),
+    if (!isDuplicate(entry)) continue
+    const of = Number(entry.duplicate_of)
+    const survivor = entries.some(
+      (other) =>
+        other.id === of && other.id !== entry.id && !isDuplicate(other),
     )
-    if (isDuplicate(entry) && !survivor) {
+    if (!survivor && !open.has(of)) {
       problems.push(
-        `#${entry.number} is a duplicate of #${entry.duplicate_of}, which is not a surviving issue in this batch.`,
+        `${name} is a duplicate of ${formatIssueId(of)}, which is not a surviving issue in this batch or another open issue in the repo.`,
       )
     }
   }
   return problems
 }
 
-/** Survivors first, so "closed as duplicate of #N" points at an issue that already has its findings. */
+/** Survivors first, so a duplicate points at an issue that already has its findings. */
 export const applyOrder = (plan: Plan): PlanEntry[] => {
   const rank = (entry: PlanEntry) => (isDuplicate(entry) ? 1 : 0)
-  return [...plan.issues].sort(
-    (a, b) => rank(a) - rank(b) || a.number - b.number,
-  )
+  return [...plan.issues].sort((a, b) => rank(a) - rank(b) || a.id - b.id)
 }
 
+/** The status an explored issue moves to. */
 export type NextStep =
-  | { readonly kind: 'duplicate'; readonly of: number }
-  | { readonly kind: 'implement' }
-  | { readonly kind: 'human' }
+  | { readonly status: 'duplicate'; readonly of: number }
+  | { readonly status: 'ready' }
+  | { readonly status: 'needs-human' }
 
 export const nextStep = (entry: PlanEntry): NextStep => {
   if (entry.duplicate_of != null) {
-    return { kind: 'duplicate', of: entry.duplicate_of }
+    return { status: 'duplicate', of: entry.duplicate_of }
   }
-  return entry.tag === 'easy-call' ? { kind: 'implement' } : { kind: 'human' }
+  return entry.tag === 'easy-call'
+    ? { status: 'ready' }
+    : { status: 'needs-human' }
 }
 
 export const nextStepText = (entry: PlanEntry): string => {
   const step = nextStep(entry)
-  if (step.kind === 'duplicate') return `Closed as duplicate of #${step.of}.`
-  if (step.kind === 'implement') {
-    return 'Easy call. Handed to the implementer. Nobody is being asked first.'
+  if (step.status === 'duplicate') {
+    return `Duplicate of ${formatIssueId(step.of)}.`
   }
-  return `Stopped at \`${entry.tag}\`. Settle the open questions, then label \`agent:implement\` yourself.`
+  if (step.status === 'ready') {
+    return 'Easy call. Moved to `ready` for the implementer. Nobody is being asked first.'
+  }
+  return `Stopped at \`${entry.tag}\`. Settle the open questions, then set it to \`ready\` on the dashboard.`
 }
