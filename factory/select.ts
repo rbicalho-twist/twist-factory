@@ -5,7 +5,8 @@ import type { RepoRecord } from './store/types'
 // registered repo. Finished work first: a review drains before a new build
 // starts, whichever repo either is in, and a spec moves on only when nothing
 // else is waiting. Within a priority level the repos take turns, from a
-// cursor the daemon keeps, so one busy repo cannot starve the others.
+// cursor the daemon keeps, so one busy repo cannot starve the others. A job
+// queued as a command (the dashboard's "run now") goes ahead of all of them.
 
 export type Item = {
   readonly number: number
@@ -59,6 +60,12 @@ export const PRIORITY: readonly JobKind[] = [
   'spec',
 ]
 
+/** A `run-job` command from the store, as the job it asks for. */
+export type QueuedJob = {
+  readonly commandId: number
+  readonly job: Job
+}
+
 export type Selection = {
   readonly repos: readonly RepoRecord[]
   readonly snapshot: Snapshot
@@ -72,11 +79,15 @@ export type Selection = {
    * would survey them in a tight loop.
    */
   readonly idle?: readonly Job[]
+  /** Jobs queued as commands, oldest first. They run before any label. */
+  readonly queued?: readonly QueuedJob[]
 }
 
 export type Picked = {
   readonly job: Job | null
   readonly cursor: string | undefined
+  /** Set when the job came from a queued command. */
+  readonly commandId?: number
 }
 
 const key = (repo: string): string => repo.toLowerCase()
@@ -150,6 +161,20 @@ export const pickJob = (selection: Selection): Picked => {
   const busyBatches = new Set(
     busy.filter(isBatchJob).map((job) => `${key(job.repo)}#${job.kind}`),
   )
+  const clashes = (job: Job): boolean =>
+    isBatchJob(job)
+      ? busyBatches.has(`${key(job.repo)}#${job.kind}`)
+      : busyItems.has(`${key(job.repo)}#${job.number}`)
+  // A command runs whatever the labels say, and even if the same job just
+  // found nothing to do: someone asked for it. It waits while it would clash.
+  const command = (selection.queued ?? []).find(({ job }) => !clashes(job))
+  if (command) {
+    return {
+      job: command.job,
+      cursor: selection.cursor,
+      commandId: command.commandId,
+    }
+  }
   const idle = new Set((selection.idle ?? []).map(jobKey))
   const order = turnOrder(selection.repos, selection.cursor)
   for (const kind of PRIORITY) {

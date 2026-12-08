@@ -71,3 +71,13 @@ export type CommandRecord = {
   readonly consumedAt: string | null
   readonly result: string | null
 }
+
+/**
+ * What a `run-job` command asks for: the same jobs as `factory run`. A spec
+ * job with no issue moves the repo's first spec with work on by one step.
+ */
+export type RunJobPayload =
+  | { readonly kind: 'review'; readonly pr: number }
+  | { readonly kind: 'implement'; readonly issue: number }
+  | { readonly kind: 'explore' }
+  | { readonly kind: 'spec'; readonly issue?: number }

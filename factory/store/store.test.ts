@@ -278,4 +278,23 @@ describe('commands', () => {
       'acme/api',
     ])
   })
+
+  it('keeps the consumed time when the result is recorded again', () => {
+    let clock = new Date('2026-12-08T10:00:00.000Z')
+    store.close()
+    store = openStore(path.join(dir, 'factory.db'), { now: () => clock })
+    const command = store.enqueueCommand({
+      kind: 'run-job',
+      repo: 'acme/web',
+      payload: { kind: 'explore' },
+    })
+    store.consumeCommand(command.id, 'Started')
+    clock = new Date('2026-12-08T10:30:00.000Z')
+    store.consumeCommand(command.id, 'succeeded')
+    expect(store.pendingCommands()).toEqual([])
+    expect(store.getCommand(command.id)).toMatchObject({
+      consumedAt: '2026-12-08T10:00:00.000Z',
+      result: 'succeeded',
+    })
+  })
 })

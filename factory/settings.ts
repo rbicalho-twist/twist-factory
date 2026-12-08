@@ -7,6 +7,7 @@ import * as path from 'node:path'
 //
 //   factory.db      the store: repos, jobs, events, commands
 //   factory.log     what the factory said, every line
+//   daemon.log      the launchd service's stdout and stderr, crashes included
 //   daemon.lock     one factory per machine
 //   clones/<owner>/<name>/  the factory's own clone of each repo
 //   runs/<job id>/  each job's inputs, outputs, evidence and log

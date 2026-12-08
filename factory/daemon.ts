@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 
+import { triageCommands } from './commands'
 import { createGh, errorText, ghText } from './gh'
 import type { Deps, JobResult } from './jobs/context'
 import { exploreIssues } from './jobs/explore'
@@ -7,7 +8,14 @@ import { implementIssue } from './jobs/implement'
 import { reviewPullRequest } from './jobs/review'
 import { advanceSpecs } from './jobs/spec'
 import { ensureLabels } from './labels'
-import { isBatchJob, jobKey, pickJob, type Job, type Selection } from './select'
+import {
+  isBatchJob,
+  jobKey,
+  pickJob,
+  type Job,
+  type QueuedJob,
+  type Selection,
+} from './select'
 import type { Settings } from './settings'
 import { say, sleep } from './shell'
 import { isStillWanted, takeSnapshot, type Taken } from './snapshot'
@@ -25,6 +33,12 @@ import { pruneOldWorktrees } from './workspace'
 // resumed with `factory repo` counts from the next one. Ticks that do
 // something are recorded in the store as daemon events (no job id); quiet
 // ones are not, or the store would fill with them.
+//
+// Each tick also reads the store's pending `run-job` commands (the
+// dashboard's "run now"). They run ahead of the labels. Each is consumed when
+// its job starts, so a job that takes the daemon down is not run again, and
+// its result is recorded when the job ends. A command for a repo that is not
+// registered, paused or disabled is consumed with the reason it was refused.
 
 export type DaemonDeps = {
   readonly settings: Settings
@@ -147,10 +161,29 @@ export const runJob = async (
 
 type Running = { readonly job: Job; readonly done: Promise<void> }
 
+/** The store, also collecting the id of every job record a run starts. */
+const recordingJobIds = (store: Store, ids: string[]): Store => ({
+  ...store,
+  startJob: (job) => {
+    store.startJob(job)
+    ids.push(job.id)
+  },
+})
+
+const commandResult = (text: string, ids: readonly string[]): string =>
+  ids.length === 0 ? text : `${text} (job ${ids.join(', ')})`
+
 const FINISHED: Record<JobResult, string> = {
   succeeded: 'succeeded',
   failed: 'did not succeed',
   'nothing-to-do': 'found nothing to do',
+}
+
+/** A finished job's result, as recorded on the command that queued it. */
+const ANSWERED: Record<JobResult, string> = {
+  succeeded: 'Succeeded.',
+  failed: 'Failed.',
+  'nothing-to-do': 'Found nothing to do.',
 }
 
 /** Polls the labels and runs what they ask for until Ctrl-C. Waits for running jobs to clean up before it returns. */
@@ -166,22 +199,43 @@ export const watch = async (
   const idleJobs = new Map<string, { job: Job; at: number }>()
   let cursor: string | undefined
 
-  const start = (repo: RepoRecord, job: Job) => {
-    note(store, `Starting: ${describeJob(job)}`)
-    const done = runJob(deps, repo, job)
+  const start = (repo: RepoRecord, job: Job, commandId?: number) => {
+    const ids: string[] = []
+    const answer = (text: string) => {
+      if (commandId !== undefined) {
+        store.consumeCommand(commandId, commandResult(text, ids))
+      }
+    }
+    if (commandId === undefined) {
+      note(store, `Starting: ${describeJob(job)}`)
+    } else {
+      // Consumed before it runs: a job that takes the daemon down must not run again.
+      answer('Started.')
+      note(
+        store,
+        `Starting: ${describeJob(job)}, queued as command ${commandId}`,
+      )
+    }
+    const done = runJob(
+      { ...deps, store: recordingJobIds(store, ids) },
+      repo,
+      job,
+    )
       .then((result) => {
         if (result === 'nothing-to-do') {
           idleJobs.set(jobKey(job), { job, at: Date.now() })
         }
+        answer(ANSWERED[result])
         note(store, `Finished: ${describeJob(job)} ${FINISHED[result]}.`)
       })
-      .catch((error: unknown) =>
+      .catch((error: unknown) => {
+        answer(`Failed before it could clean up: ${errorText(error)}`)
         note(
           store,
           `${describeJob(job)} failed before it could clean up: ${errorText(error)}`,
           'error',
-        ),
-      )
+        )
+      })
       .finally(() => running.delete(jobKey(job)))
     running.set(jobKey(job), { job, done })
   }
@@ -201,6 +255,16 @@ export const watch = async (
         'warn',
       )
     }
+    const triage = triageCommands(
+      store.pendingCommands(),
+      repos,
+      taken.snapshot,
+    )
+    for (const { commandId, reason } of triage.rejected) {
+      store.consumeCommand(commandId, `Rejected: ${reason}`)
+      note(store, `Rejected command ${commandId}: ${reason}`, 'warn')
+    }
+    let queued: readonly QueuedJob[] = triage.queued
     for (const [key, { at }] of idleJobs) {
       if (Date.now() - at >= settings.intervalMs) idleJobs.delete(key)
     }
@@ -211,9 +275,21 @@ export const watch = async (
         cursor,
         busy: [...running.values()].map(({ job }) => job),
         idle: [...idleJobs.values()].map(({ job }) => job),
+        queued,
       }
-      const { job, cursor: next } = pickJob(selection)
+      const { job, cursor: next, commandId } = pickJob(selection)
       if (!job) return
+      const repo = repos.find((entry) => entry.repo === job.repo)
+      if (commandId !== undefined) {
+        queued = queued.filter((entry) => entry.commandId !== commandId)
+        if (repo) start(repo, job, commandId)
+        else
+          store.consumeCommand(
+            commandId,
+            `Rejected: ${job.repo} is not registered.`,
+          )
+        continue
+      }
       // A view that fails (the item was deleted or moved) counts as stale too:
       // the listing will not return it, so the tick does not fail on it again.
       const wanted =
@@ -236,7 +312,6 @@ export const watch = async (
         continue
       }
       cursor = next
-      const repo = repos.find((entry) => entry.repo === job.repo)
       if (repo) start(repo, job)
     }
   }

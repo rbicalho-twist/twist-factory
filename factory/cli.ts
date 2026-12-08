@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 
+import { specProblem } from './commands'
 import {
   ensureRepoLabels,
   note,
@@ -14,6 +15,7 @@ import { acquireLock } from './lock'
 import { checkMachine, checkWriteAccess, refreshRepoAccess } from './preflight'
 import { repoCommand, UsageError } from './registry'
 import { batchNumbers, type Job } from './select'
+import { serviceCommand } from './service'
 import { loadSettings } from './settings'
 import { killAll, say, setFactoryLog } from './shell'
 import { openStore, type Store } from './store/store'
@@ -27,6 +29,7 @@ import { pruneOldWorktrees } from './workspace'
 //   npm run factory -- run <owner/name> explore
 //   npm run factory -- run <owner/name> spec [<issue>]
 //   npm run factory -- repo add|remove|list|pause|resume|set …
+//   npm run factory -- service install|uninstall|status
 
 const USAGE = `Usage:
   factory                                      watch every active repo's labels until Ctrl-C
@@ -35,7 +38,8 @@ const USAGE = `Usage:
   factory run <owner/name> explore             explore every open agent:explore issue
   factory run <owner/name> spec [<issue>]      move one spec on by a step (by default the
                                                first agent:implement-spec issue with work)
-  factory repo …                               manage the registry (factory repo --help)`
+  factory repo …                               manage the registry (factory repo --help)
+  factory service install|uninstall|status     run the daemon in the background with launchd`
 
 const fail = (text: string): never => {
   console.error(text)
@@ -134,15 +138,14 @@ const checkSpec = async (repo: string, spec: number): Promise<void> => {
     }),
   ) as { state: string; labels: { name: string }[] }
   const names = labels.map(({ name }) => name)
-  if (state !== 'OPEN' || !names.includes(LABEL.implementSpec)) {
-    fail(`${repo}#${spec} is not an open \`${LABEL.implementSpec}\` issue.`)
-  } else if (names.includes(LABEL.blocked)) {
-    fail(
-      `${repo}#${spec} is parked with \`${LABEL.blocked}\`. Close any tickets it wrote, then take the label off to retry.`,
-    )
-  } else if (names.includes(LABEL.inProgress)) {
-    fail(`${repo}#${spec} is already in progress.`)
-  }
+  const problem = specProblem(
+    repo,
+    spec,
+    state === 'OPEN' && names.includes(LABEL.implementSpec)
+      ? { number: spec, labels: names }
+      : undefined,
+  )
+  if (problem !== null) fail(problem)
 }
 
 /** The repo's specs a spec job would survey, as the daemon would pick them. */
@@ -216,6 +219,8 @@ const main = async (): Promise<void> => {
         rest,
       ),
     )
+  } else if (command === 'service') {
+    await serviceCommand({ settings, print: (text) => console.log(text) }, rest)
   } else if (command === 'run') {
     await withStore((store) => runCommand(store, rest))
     say(stopping ? 'Stopped.' : 'Done.')

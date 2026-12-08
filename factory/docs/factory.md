@@ -1,0 +1,228 @@
+# The factory
+
+The factory is a daemon on your Mac that works GitHub repos for you. It
+watches labels on issues and pull requests across every repo in its registry
+and runs a Claude Code agent for each job: explore an issue, implement it,
+review a pull request, or work through a spec. One factory, installed once,
+works all the registered repos. Target repos need nothing factory-specific
+committed in them.
+
+The code is in `factory/`. The agent scripts and their prompts are in
+`factory/agent-workflows/`, the skills the agents get (`pr`, `code-review`)
+are in `.agents/skills/`, and the agents' browser guide is
+`factory/docs/agent-browser.md`.
+
+## Prerequisites
+
+macOS, and on your `PATH`:
+
+- Node 24 or later
+- `gh`, logged in (`gh auth login`) as someone with write access to the repos
+- Claude Code (`npm install -g @anthropic-ai/claude-code`), run once to log in
+- `agent-browser` (`npm install -g agent-browser && agent-browser install`)
+
+Then install the factory's own dependencies in this checkout: `npm ci`.
+
+The factory checks all of this when it starts and refuses to start, with a
+line saying how to fix each problem. It never installs anything globally
+itself.
+
+## The CLI
+
+Run it with `npm run factory -- <command>` from this checkout.
+
+```sh
+npm run factory                                   # watch every active repo until Ctrl-C
+npm run factory -- run <owner/name> review <pr>   # run one job now, then exit
+npm run factory -- run <owner/name> implement <issue>
+npm run factory -- run <owner/name> explore
+npm run factory -- run <owner/name> spec [<issue>]
+npm run factory -- repo add <owner/name> [options]
+npm run factory -- repo set <owner/name> [options]
+npm run factory -- repo remove|pause|resume <owner/name>
+npm run factory -- repo list
+npm run factory -- service install|uninstall|status
+```
+
+### Register repos
+
+`repo add` checks that the repo exists and that your `gh` login can write to
+it, then records it. The factory clones it into its home the first time a job
+needs it, and never touches your own checkouts. `repo list` shows each repo's
+state: active, paused, or disabled with the reason.
+
+`repo pause` stops the factory taking new work in a repo and keeps its
+settings; `repo resume` brings it back. Registry changes count from the
+daemon's next poll, so there is no need to restart it.
+
+A repo the factory finds it can no longer write to is disabled with the
+reason, and the other repos keep working. Each startup checks again, and
+re-enables a repo whose access is back.
+
+At startup, and on the first poll after a repo is registered, the daemon
+creates any of its labels the repo is missing, so collaborators can start
+labelling straight away.
+
+### Run in the background
+
+```sh
+npm run factory -- service install    # install and start the launchd agent
+npm run factory -- service status     # installed? loaded? running, with its pid
+npm run factory -- service uninstall  # stop it and remove it
+```
+
+`service install` writes `~/Library/LaunchAgents/com.twistbioscience.factory.plist`
+and loads it. The daemon then starts at login and is restarted whenever it
+exits. The plist records:
+
+- this checkout as the working directory;
+- the `PATH` of the shell you ran `install` from, which must reach `node`,
+  `gh`, `claude` and `agent-browser`;
+- `FACTORY_HOME`, and `FACTORY_INTERVAL` and `FACTORY_CONCURRENCY` if set;
+- the daemon log, `<factory home>/daemon.log`, for its stdout and stderr.
+
+Run `install` again after you change any of those (a new Node, a moved
+checkout); it replaces the running service. Because launchd restarts the
+daemon when it exits, one that cannot start (a missing tool, another
+factory holding the lock) retries about every ten seconds. Check
+`daemon.log` when `service status` shows it not running.
+
+### Settings
+
+| Variable              | Default            | What it is                                   |
+| --------------------- | ------------------ | -------------------------------------------- |
+| `FACTORY_HOME`        | `~/.twist-factory` | Where the factory keeps everything.          |
+| `FACTORY_INTERVAL`    | `30`               | Seconds between polls when there is no work. |
+| `FACTORY_CONCURRENCY` | `1`                | How many jobs run at once.                   |
+
+Polling costs one `gh search` per factory label per tick, however many repos
+are registered. When the search fails or looks stale, the factory lists each
+repo instead.
+
+## The label protocol
+
+Collaborators drive the factory with labels. Any person with write access to
+a repo can.
+
+| Label on                       | Job                                                                                                                                                                                                                                      |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent:review`, a pull request | Reviews from cold against `CODING_STANDARDS.md` and the ticket the PR closes. Pushes fixes (never forced; a rejected push goes to a new branch and PR), posts the verdict and inline comments, marks the PR ready. Fork PRs are refused. |
+| `agent:implement`, an issue    | Builds the issue on a new branch, opens a draft PR and labels it `agent:review`.                                                                                                                                                         |
+| `agent:explore`, any issue     | Explores every open issue carrying it as one batch. The agent returns a plan; the factory checks it, then posts findings, closes duplicates and moves each issue to `agent:implement` or `needs-a-human`.                                |
+| `agent:implement-spec`, a spec | Each turn does one thing: decompose the spec into `spec:<n>` tickets, or build the frontier ticket (the lowest open one whose dependencies are closed), open a draft PR and close the ticket.                                            |
+
+Jobs run in that order of priority across all repos: review, then implement,
+then explore, then spec. Within one level the repos take turns, so a busy
+repo cannot starve the others. After a job the daemon polls again at once,
+so a chain (explore, implement, review) moves on without waiting.
+
+A job takes the trigger label off and puts `agent:in-progress` on. It ends by
+putting on the next label, or `agent:blocked` with a comment saying what went
+wrong: the job id, how to retry, and the tail of its log.
+
+**To retry, put the trigger label back.** No factory access needed. A spec
+ticket or a spec that failed stays open with `agent:blocked`, and the queue
+skips it; take that label off to put it back.
+
+Factory status comments carry a hidden `<!-- factory:status -->` marker, so
+no later agent reads them as part of a ticket. Comments reach an agent only
+from people with write access to the repo.
+
+### Run now, from the dashboard
+
+The dashboard (or anything else that can write the store) queues a job by
+inserting a `run-job` row in the `commands` table, with the repo and a
+payload like `factory run` takes:
+
+```json
+{ "kind": "review", "pr": 12 }
+{ "kind": "implement", "issue": 34 }
+{ "kind": "explore" }
+{ "kind": "spec" }
+{ "kind": "spec", "issue": 56 }
+```
+
+The daemon reads pending commands on its next tick and runs them ahead of
+any label-driven work, oldest first. A command waits while the same item (or
+the same repo's explore or spec job) is already running. When its job starts
+the command is marked consumed, so a job that takes the daemon down is not
+run again; when the job ends its `result` says how it went and names the job
+id. A command for a repo that is not registered, paused or disabled, a spec
+the daemon would not pick, or a payload it cannot read is consumed with
+`Rejected:` and the reason.
+
+## Per-repo overrides
+
+The defaults suit our Next.js and Vite stack. Override any of them per repo
+with `repo add` or `repo set`; pass `""` to clear one.
+
+| Option                  | Default                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------- |
+| `--install <cmd>`       | `npm ci --no-audit --no-fund`                                                 |
+| `--test <cmd>`          | `npm test`                                                                    |
+| `--build <cmd>`         | `npm run build`                                                               |
+| `--dev-server <cmd>`    | `npm run dev -- --port {{PORT}}`, plus `--strictPort` when the repo uses Vite |
+| `--hook-check <cmd>`    | `test "$(git config core.hooksPath)" = .husky/_`                              |
+| `--instructions <text>` | none; appended to every prompt for this repo's agents                         |
+| `--model <id>`          | `claude-opus-5-5`                                                             |
+
+The dev-server default is chosen from the repo's `package.json` on its
+default branch, never from the branch under review.
+
+## Files on disk
+
+Everything lives in the factory home, `~/.twist-factory` by default:
+
+| Path                     | What it is                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `factory.db`             | The store (SQLite): repos, jobs, events, commands. The dashboard reads it.                     |
+| `factory.log`            | Every line the factory printed.                                                                |
+| `daemon.log`             | The launchd service's stdout and stderr, crashes included.                                     |
+| `daemon.lock`            | One factory per machine. A lock left by a dead daemon is taken over.                           |
+| `clones/<owner>/<name>/` | The factory's own clone of each repo, fetched before every job.                                |
+| `runs/<job id>/`         | A job's inputs, outputs (`pr-body.md`, `plan.json`, …), `evidence/` screenshots and `log.txt`. |
+| `work/<job id>/`         | A job's worktree, detached at a commit fetched from `origin`.                                  |
+| `agent-gh-config/`       | The empty `gh` config the agents get.                                                          |
+
+The job id in every status comment names its run dir. A worktree is removed
+when its job succeeds and kept for three days when it fails, so you can look
+at what the agent left.
+
+## Stopping, crashing, timing out
+
+Ctrl-C (or SIGTERM, which `service uninstall` sends) kills the running job's
+whole process tree, dev server included, marks its item `agent:blocked` with
+a comment, and exits. A second Ctrl-C quits at once.
+Under launchd the daemon gets two minutes to do that cleanup before launchd
+kills it outright.
+
+On startup, anything a dead daemon left `agent:in-progress` is moved to
+`agent:blocked`, and its job record is marked blocked. The factory never retries
+it on its own, because a job that took the daemon down could do it again. Put the trigger
+label back once you have looked.
+
+Each job has a time limit covering setup and the agent run: explore,
+implement and review 45 minutes, decompose 30, a spec ticket 60. The daemon
+keeps the Mac awake with `caffeinate -i` while a job runs, but does nothing
+while the Mac is asleep.
+
+## What agents can reach
+
+The agent runs as you, on your machine, with no sandbox. It starts with no
+GitHub token in its environment, a logged-out `gh` (`GH_CONFIG_DIR` points at
+an empty directory) and a `git` whose credential helpers are cleared, under
+the `agent-factory[bot]` identity. The daemon does every push, comment and
+label change. This slows a wandering agent down but does not stop a determined one, which
+can still read your keychain. The real defence is who can reach an agent at
+all. Only collaborators can apply labels, only comments from people with write
+access reach an agent, and the reviewer refuses fork PRs.
+
+The agent scripts, prompts and skills come from this checkout, never from the
+branch under review, so a pull request cannot rewrite its own reviewer. The
+skills are linked into each worktree's `.claude/skills/` and listed in the
+clone's `.git/info/exclude`, so they never reach a commit. Agents must pass
+the repo's pre-commit hook (never `--no-verify`) and leave `.husky/` and
+`.github/` alone.
+
+Each agent's dev server gets a port of its own (`$PORT`, `$APP_URL`), so it
+never collides with an `npm run dev` you have running.

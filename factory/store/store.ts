@@ -159,7 +159,9 @@ export type Store = {
   /** The daemon's own events, newest first. */
   listDaemonEvents: (filter?: { readonly limit?: number }) => EventRecord[]
   enqueueCommand: (command: NewCommand) => CommandRecord
+  getCommand: (id: number) => CommandRecord | undefined
   pendingCommands: () => CommandRecord[]
+  /** Marks the command consumed, the first time, and records its result. Call again to update the result. */
   consumeCommand: (id: number, result: string) => void
   close: () => void
 }
@@ -418,6 +420,11 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
       )
     },
 
+    getCommand: (id) => {
+      const row = db.prepare('SELECT * FROM commands WHERE id = ?').get(id)
+      return row ? toCommand(row as Row) : undefined
+    },
+
     pendingCommands: () =>
       db
         .prepare('SELECT * FROM commands WHERE consumed_at IS NULL ORDER BY id')
@@ -426,7 +433,7 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
 
     consumeCommand: (id, result) => {
       db.prepare(
-        'UPDATE commands SET consumed_at = ?, result = ? WHERE id = ?',
+        'UPDATE commands SET consumed_at = COALESCE(consumed_at, ?), result = ? WHERE id = ?',
       ).run(now(), result, id)
     },
 
