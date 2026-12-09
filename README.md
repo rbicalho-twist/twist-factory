@@ -24,7 +24,7 @@ See [the factory doc](factory/docs/factory.md#prerequisites).
 
 ```sh
 npm ci
-npm run factory -- repo add acme/web        # register a repo you can write to
+npm run factory -- repo add acme/web        # register a repo you can write to (or use the dashboard's Settings)
 npm run factory                             # watch it until Ctrl-C
 npm run factory -- service install          # or run it in the background with launchd
 ```

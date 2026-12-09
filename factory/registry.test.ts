@@ -105,6 +105,15 @@ describe('factory repo', () => {
     expect(store.listRepos()).toEqual([])
   })
 
+  it('refuses to remove a repo that still has open issues', async () => {
+    await repo('add', 'acme/web')
+    store.createIssue({ repo: 'Acme/Web', title: 'A', description: '' })
+    await expect(repo('remove', 'acme/web')).rejects.toThrow(
+      'Acme/Web still has 1 open issue.',
+    )
+    expect(store.getRepo('acme/web')).toBeDefined()
+  })
+
   it('does not resume a disabled repo by hand', async () => {
     store.addRepo({ repo: 'acme/api' })
     store.setRepoState('acme/api', 'disabled', 'No write access')

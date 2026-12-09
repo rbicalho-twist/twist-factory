@@ -21,7 +21,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import type { BoardCard, BoardView, RepoOption } from '@/server/api'
 import { fetchJson } from '@/utils/fetch-json'
-import { BOARD_QUERY_KEY, POLL_MS } from '@/utils/query-keys'
+import { BOARD_QUERY_KEY, POLL_MS, REPOS_QUERY_KEY } from '@/utils/query-keys'
 import {
   BOARD_COLUMNS,
   COLUMN_TITLES,
@@ -116,7 +116,7 @@ const BoardFilters = ({
   onAllDoneChange: (allDone: boolean) => void
 }) => {
   const repos = useQuery({
-    queryKey: ['repos', 'all'],
+    queryKey: [...REPOS_QUERY_KEY, 'all'],
     queryFn: () => fetchJson<RepoOption[]>('/api/repos?all'),
   })
   const items = [

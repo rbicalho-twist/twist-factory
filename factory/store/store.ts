@@ -35,8 +35,9 @@ export * from './issues'
 
 // The factory's record of what it works and what it did, in SQLite in the
 // factory home. This is the only module that writes SQL. The daemon is the
-// only writer of jobs and events; the dashboard may change a repo's state and
-// queue commands, and may create and edit issues and change their status.
+// only writer of jobs and events; the dashboard may add and remove repos and
+// change their state (under the rules in `repos.ts`), queue commands, and
+// create and edit issues and change their status.
 
 export const MIGRATIONS: readonly string[] = [
   `

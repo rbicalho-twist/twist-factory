@@ -1,7 +1,15 @@
 import { parseArgs } from 'node:util'
 
-import type { Access } from './preflight'
-import type { RepoPatch, RepoRecord, Store } from './store/store'
+import {
+  addRepo,
+  pauseRepo,
+  registered,
+  removeRepo,
+  REPO_NAME,
+  resumeRepo,
+  type RepoDeps,
+} from './repos'
+import type { RepoPatch, RepoRecord } from './store/store'
 
 // `factory repo …`: the registry of repos the factory works. Changes land in
 // the store and the daemon reads them on its next poll. The clone is made
@@ -24,13 +32,9 @@ Options:
   --instructions <text> extra instructions for this repo's agents
   --model <id>          default: claude-opus-5-5`
 
-const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
-
 export class UsageError extends Error {}
 
-export type RegistryDeps = {
-  readonly store: Store
-  readonly checkWriteAccess: (repo: string) => Promise<Access>
+export type RegistryDeps = RepoDeps & {
   readonly print: (text: string) => void
 }
 
@@ -83,12 +87,6 @@ const oneRepo = (args: string[]): string => {
   return repo
 }
 
-const registered = (store: Store, repo: string): RepoRecord => {
-  const entry = store.getRepo(repo)
-  if (!entry) throw new Error(`${repo} is not registered.`)
-  return entry
-}
-
 const describeRepo = (entry: RepoRecord): string => {
   const state =
     entry.state === 'disabled'
@@ -111,34 +109,32 @@ export const repoCommand = async (
   const { store, print } = deps
   if (action === 'add') {
     const { repo, patch } = parsePatch(rest)
-    if (store.getRepo(repo)) throw new Error(`${repo} is already registered.`)
-    const access = await deps.checkWriteAccess(repo)
-    if (!access.ok) throw new Error(`Cannot add ${repo}: ${access.reason}`)
-    store.addRepo({ repo: access.repo })
-    store.updateRepo(access.repo, patch)
-    print(`Added ${describeRepo(registered(store, access.repo))}`)
+    const added = await addRepo(deps, repo)
+    store.updateRepo(added.repo, patch)
+    print(`Added ${describeRepo(registered(store, added.repo))}`)
   } else if (action === 'set') {
     const { repo, patch } = parsePatch(rest)
     registered(store, repo)
     store.updateRepo(repo, patch)
     print(`Updated ${describeRepo(registered(store, repo))}`)
   } else if (action === 'remove') {
-    const repo = oneRepo(rest)
-    if (!store.removeRepo(repo)) throw new Error(`${repo} is not registered.`)
+    const repo = registered(store, oneRepo(rest)).repo
+    removeRepo(store, repo)
     print(`Removed ${repo}. Its clone stays in the factory home.`)
   } else if (action === 'pause') {
-    const repo = registered(store, oneRepo(rest)).repo
-    store.setRepoState(repo, 'paused')
-    print(`Paused ${repo}.`)
+    const entry = registered(store, oneRepo(rest))
+    if (entry.state === 'paused') {
+      print(`${entry.repo} is already paused.`)
+      return
+    }
+    print(`Paused ${pauseRepo(store, entry.repo).repo}.`)
   } else if (action === 'resume') {
     const entry = registered(store, oneRepo(rest))
-    // A paused repo comes back active; the next startup checks it can still be written to.
     if (entry.state !== 'paused') {
       print(`${entry.repo} is not paused (${entry.state}).`)
       return
     }
-    store.setRepoState(entry.repo, 'active')
-    print(`Resumed ${entry.repo}.`)
+    print(`Resumed ${resumeRepo(store, entry.repo).repo}.`)
   } else if (action === 'list' && rest.length === 0) {
     const repos = store.listRepos()
     if (repos.length === 0)

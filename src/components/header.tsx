@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { FactoryIcon } from '@phosphor-icons/react/ssr'
 
 import { Container } from '@/components/container'
+import { SettingsLink } from '@/components/settings-link'
 import { paths } from '@/utils/paths'
 
 const Header = () => {
@@ -13,6 +14,7 @@ const Header = () => {
           <FactoryIcon className="size-6" />
           <h1 className="text-xl font-bold">Twist Factory</h1>
         </Link>
+        <SettingsLink />
       </Container>
     </nav>
   )

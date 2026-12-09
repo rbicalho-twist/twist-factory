@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 
 import { PlusIcon } from '@phosphor-icons/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -27,7 +28,8 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import type { SelectableRepo } from '@/server/api'
 import { fetchJson } from '@/utils/fetch-json'
-import { BOARD_QUERY_KEY } from '@/utils/query-keys'
+import { paths } from '@/utils/paths'
+import { BOARD_QUERY_KEY, REPOS_QUERY_KEY } from '@/utils/query-keys'
 import type { IssueRecord } from '../../factory/store/types'
 
 const repoLabel = ({ repo, state }: SelectableRepo) =>
@@ -41,7 +43,7 @@ const NewIssueDialog = () => {
   const queryClient = useQueryClient()
 
   const repos = useQuery({
-    queryKey: ['repos'],
+    queryKey: REPOS_QUERY_KEY,
     queryFn: () => fetchJson<SelectableRepo[]>('/api/repos'),
     enabled: open,
   })
@@ -112,8 +114,11 @@ const NewIssueDialog = () => {
               </Select>
               {repos.data?.length === 0 && (
                 <p className="text-muted-foreground text-xs">
-                  No repos to file for. Register one with{' '}
-                  <code>npm run factory -- repo add</code>.
+                  No repos to file for. Add one in{' '}
+                  <Link href={paths.settingsRepos()} className="underline">
+                    Settings
+                  </Link>
+                  .
                 </p>
               )}
             </div>

@@ -58,9 +58,19 @@ state: active, paused, or disabled with the reason.
 settings; `repo resume` brings it back. Registry changes count from the
 daemon's next poll, so there is no need to restart it.
 
+`repo remove` refuses while the repo still has work: an issue not yet in
+Done (`done`, `wontfix` or `duplicate`), a running job, or a queued
+command (a run-now the daemon hasn't taken yet). Finish or close that work first, or pause
+the repo instead. Removing a repo leaves its clone in the factory home.
+
+The dashboard's **Settings → Repos** page does the same: add, pause,
+resume, re-check access and remove, under the same rules. Per-repo options
+(`repo set`) are CLI-only for now.
+
 A repo the factory finds it can no longer write to is disabled with the
 reason, and the other repos keep working. Each startup checks again, and
-re-enables a repo whose access is back.
+re-enables a repo whose access is back. **Re-check access** on the Settings
+page runs the same check on demand.
 
 At startup, and on the first poll after a repo is registered, the daemon
 creates any of its three PR labels (`agent:review`, `agent:in-progress`,
@@ -124,6 +134,8 @@ seconds.
   failed** or **Review failed** for a failed job, **Needs decision** for a
   `needs-human` issue, and **Review PR** for a PR the agent has reviewed.
   Failures come first, then decisions, then PRs to review.
+- **Settings** (the gear at the right of the header) manages the registry:
+  see [Register repos](#register-repos).
 - **New issue** asks for a repo (active or paused; disabled repos are left
   out), a title and a description, and files the issue as `ready`.
 - **Clicking a card** opens a side sheet: edit the title and description,

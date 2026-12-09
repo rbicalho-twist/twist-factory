@@ -21,6 +21,15 @@ export type RepoOption = {
   readonly state: RepoState
 }
 
+/** A registered repo as the settings page shows it. */
+export type ManagedRepo = {
+  readonly repo: string
+  readonly state: RepoState
+  readonly disabledReason: string | null
+  /** Why Remove is refused right now, or null when it would go through. */
+  readonly removeBlocker: string | null
+}
+
 /** A card on the board: the issue and the newest job that worked it. */
 export type BoardCard = {
   readonly issue: IssueRecord
