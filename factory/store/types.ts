@@ -102,9 +102,11 @@ export type RunJobPayload =
  * - `human-review`: the agent reviewed its PR and marked it ready; a person
  *   reviews and merges it.
  * - `blocked`: a job, or the review of its PR, failed or was interrupted.
- * - `needs-human`: explore or the factory stopped here.
+ * - `needs-human`: explore or the factory stopped here, or a spec child's
+ *   PR was closed without merging.
  * - `done`: PR merged, or spec drained.
- * - `wontfix`, `duplicate`: closed without being built.
+ * - `wontfix`, `duplicate`: closed without being built, by the operator,
+ *   explore, or a PR closed without merging.
  */
 export type IssueStatus =
   | 'hold'

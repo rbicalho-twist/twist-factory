@@ -152,6 +152,7 @@ export const sweepRepos = async (store: Store): Promise<void> => {
 
 const MOVED: Record<PrMoveTo, { why: string; level: EventLevel }> = {
   done: { why: 'merged', level: 'info' },
+  wontfix: { why: 'was closed without merging', level: 'info' },
   'needs-human': { why: 'was closed without merging', level: 'warn' },
   'in-review': { why: 'is waiting for the agent’s review', level: 'info' },
   'human-review': { why: 'is reviewed and ready for a person', level: 'info' },

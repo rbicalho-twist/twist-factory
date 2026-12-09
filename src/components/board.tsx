@@ -99,7 +99,7 @@ const IssueCard = ({
               aria-hidden
               data-icon="inline-start"
             />
-            running…
+            running
           </Badge>
         )}
         {badge !== null && (

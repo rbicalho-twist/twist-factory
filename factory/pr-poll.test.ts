@@ -118,7 +118,7 @@ describe('pollPrs', () => {
     expect(args[args.indexOf('--search') + 1]).toBe('created:>=2026-12-07')
   })
 
-  it('moves a merged PR to done, a closed one to needs-human, and leaves one under agent review', async () => {
+  it('moves a merged PR to done, a closed one to wontfix, and leaves one under agent review', async () => {
     const merged = inReview('Merged', 4)
     const closed = inReview('Closed', 5)
     const open = inReview('Open', 6)
@@ -129,18 +129,18 @@ describe('pollPrs', () => {
     const { moves, unlisted } = await pollPrs(gh, store)
     expect(moves.map(({ issue, pr, to }) => [issue.id, pr, to])).toEqual([
       [merged, 4, 'done'],
-      [closed, 5, 'needs-human'],
+      [closed, 5, 'wontfix'],
     ])
     expect(unlisted.map(({ issue, pr }) => [issue.id, pr])).toEqual([
       [missing, 7],
     ])
     expect(store.getIssue(merged)?.status).toBe('done')
-    expect(store.getIssue(closed)?.status).toBe('needs-human')
+    expect(store.getIssue(closed)?.status).toBe('wontfix')
     expect(store.getIssue(open)?.status).toBe('in-review')
     expect(store.getIssue(missing)?.status).toBe('in-review')
   })
 
-  it('records why a closed PR needs attention, and nothing for a merged one', async () => {
+  it('records why a closed PR dropped its issue, and nothing for a merged one', async () => {
     const merged = inReview('Merged', 4)
     const closed = inReview('Closed', 5)
     const { gh } = fakeGh({ 'acme/web': { 4: 'MERGED', 5: 'CLOSED' } })
@@ -148,8 +148,30 @@ describe('pollPrs', () => {
     expect(store.listActivity(merged)).toEqual([])
     const [entry] = store.listActivity(closed)
     expect(entry).toMatchObject({ kind: 'status', jobId: null })
+    expect(entry.body).toBe(
+      'PR #5 was closed without merging, so this issue is now `wontfix`. Set it back to `ready` on the dashboard to build it again.',
+    )
+  })
+
+  it('moves a spec child whose PR closed to needs-human: its dependants wait on a decision', async () => {
+    const spec = store.createIssue({
+      repo: 'acme/web',
+      title: 'Spec',
+      description: '',
+    })
+    store.setIssueStatus(spec.id, 'ready', 'spec')
+    const [child] = store.createSpecChildren(spec.id, [
+      { title: 'Schema', description: '', position: 1, dependsOn: [] },
+    ])
+    store.setIssueStatus(child.id, 'queued', 'in-review')
+    store.setIssuePr(child.id, 5)
+    const { gh } = fakeGh({ 'acme/web': { 5: 'CLOSED' } })
+    const { moves } = await pollPrs(gh, store)
+    expect(moves.map(({ to }) => to)).toEqual(['needs-human'])
+    expect(store.getIssue(child.id)?.status).toBe('needs-human')
+    const [entry] = store.listActivity(child.id)
     expect(entry.body).toContain('PR #5 was closed without merging.')
-    expect(entry.body).toContain('Set it back to `ready` on the dashboard')
+    expect(entry.body).toContain('Set it back to `queued` on the dashboard')
   })
 
   it('leaves an issue the operator moved while gh ran', async () => {

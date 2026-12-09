@@ -1,6 +1,6 @@
 import { LABEL } from './labels'
 import type { GhRun } from './snapshot'
-import { retryHint } from './store/issues'
+import { rebuildHint, retryHint } from './store/issues'
 import type { Store } from './store/store'
 import type { IssueRecord, IssueStatus } from './store/types'
 
@@ -9,7 +9,9 @@ import type { IssueRecord, IssueStatus } from './store/types'
 // every repo with such issues gets one `gh pr list --state all`; a repo with
 // none costs no call. Each issue moves to where its PR says:
 //
-// - merged: `done`; closed without merging: `needs-human`.
+// - merged: `done`.
+// - closed without merging: `wontfix`. A spec child goes to
+//   `needs-human` instead: its dependants wait on someone deciding.
 // - open with `agent:review` or `agent:in-progress`: `in-review`, the agent's
 //   review is queued or running.
 // - open with `agent:blocked`: `blocked`, the review failed.
@@ -35,7 +37,7 @@ type Listed = {
 /** The statuses a PR moves its issue to. */
 export type PrMoveTo = Extract<
   IssueStatus,
-  'done' | 'needs-human' | 'in-review' | 'human-review' | 'blocked'
+  'done' | 'wontfix' | 'needs-human' | 'in-review' | 'human-review' | 'blocked'
 >
 
 /** An issue whose PR decides its status, with that PR. */
@@ -97,15 +99,20 @@ const listPrs = async (
   return new Map(listed.map((pr) => [pr.number, pr]))
 }
 
-/** Where the PR puts its issue, from the status the issue is in now. Null leaves it. */
-const destination = (from: IssueStatus, pr: Listed): PrMoveTo | null => {
+/** Where the PR puts its issue, from its status now and whether it is a spec child. Null leaves it. */
+const destination = (
+  issue: Pick<IssueRecord, 'status' | 'parentId'>,
+  pr: Listed,
+): PrMoveTo | null => {
   if (pr.state === 'MERGED') return 'done'
   const has = (name: string) => pr.labels.some((label) => label.name === name)
   const reviewAsked = has(LABEL.review) || has(LABEL.inProgress)
   // A `blocked` issue may have failed a later job, on top of an old PR: only
   // a merge or a fresh review request speaks for it.
-  if (from === 'blocked') return reviewAsked ? 'in-review' : null
-  if (pr.state === 'CLOSED') return 'needs-human'
+  if (issue.status === 'blocked') return reviewAsked ? 'in-review' : null
+  if (pr.state === 'CLOSED') {
+    return issue.parentId === null ? 'wontfix' : 'needs-human'
+  }
   if (reviewAsked) return 'in-review'
   if (has(LABEL.blocked)) return 'blocked'
   return pr.isDraft ? 'in-review' : 'human-review'
@@ -118,6 +125,8 @@ const activityFor = (
   to: PrMoveTo,
 ): string | null => {
   switch (to) {
+    case 'wontfix':
+      return `PR #${pr} was closed without merging, so this issue is now \`wontfix\`. ${rebuildHint}`
     case 'needs-human':
       return `PR #${pr} was closed without merging. ${retryHint(issue)}`
     case 'blocked':
@@ -135,7 +144,7 @@ const settle = (
   { issue, pr }: Tracked,
   listed: Listed,
 ): PrMove | null => {
-  const to = destination(issue.status, listed)
+  const to = destination(issue, listed)
   if (to === null || to === issue.status) return null
   if (!store.setIssueStatus(issue.id, issue.status, to)) return null
   const body = activityFor(issue, pr, to)

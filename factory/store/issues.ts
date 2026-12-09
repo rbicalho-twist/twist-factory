@@ -154,6 +154,10 @@ export const queueStatus = (
 export const retryHint = (issue: Pick<IssueRecord, 'parentId'>): string =>
   `Set it back to \`${queueStatus(issue)}\` on the dashboard to retry.`
 
+/** How the operator builds again an issue whose PR closed unmerged. */
+export const rebuildHint =
+  'Set it back to `ready` on the dashboard to build it again.'
+
 /** How the operator retries an issue an explore batch left `blocked`. */
 export const exploreRetryHint =
   'Set it back to `explore` on the dashboard to retry.'

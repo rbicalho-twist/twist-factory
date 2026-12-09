@@ -161,9 +161,9 @@ number, and one status:
 | `in-review`    | Agent review | Its PR is open, waiting for or under the agent review. |
 | `human-review` | Needs human  | The agent reviewed its PR. Yours to review and merge.  |
 | `blocked`      | Needs human  | A job, or the review of its PR, failed or was stopped. |
-| `needs-human`  | Needs human  | Explore, or a PR closed unmerged, stopped here.        |
+| `needs-human`  | Needs human  | Explore, or a spec child's closed PR, stopped here.    |
 | `done`         | Done         | Its PR merged, or every spec child is done.            |
-| `wontfix`      | Done         | Closed by you.                                         |
+| `wontfix`      | Done         | Closed by you, or its PR closed unmerged.              |
 | `duplicate`    | Done         | Explore found it duplicates another issue.             |
 
 The factory takes the oldest waiting issue first. Every status change, by
@@ -199,20 +199,23 @@ where its PR says:
 | The PR                                      | The issue      |
 | ------------------------------------------- | -------------- |
 | merged                                      | `done`         |
-| closed without merging                      | `needs-human`  |
+| closed without merging                      | `wontfix`      |
+| closed without merging, on a spec child     | `needs-human`  |
 | open, `agent:review` or `agent:in-progress` | `in-review`    |
 | open, `agent:blocked`                       | `blocked`      |
 | open, draft                                 | `in-review`    |
 | open, ready for review                      | `human-review` |
 
-Each move to `needs-human`, `blocked` or `human-review` writes a `status`
-entry saying why. A `blocked` issue leaves only when its PR merges or
-asks for a review again, since it may have failed a later job on top of an
-old PR. Pushing to a reviewed PR leaves it in `human-review`;
-put `agent:review` back to have the agent review it again, and the issue
-returns to `in-review`. To retry a failed review, put `agent:review` back
-on the PR. Moving an issue off the PR track (`hold`, `wontfix`) takes it out
-of the poll.
+Each move to `wontfix`, `needs-human`, `blocked` or `human-review` writes
+a `status` entry saying why. An issue whose PR closed unmerged moves to
+`wontfix`; set it back to `ready` to build it again. A spec child stays in
+Needs human instead, since the rest of its spec may depend on it. A
+`blocked` issue leaves only when its PR merges or asks for a review again,
+since it may have failed a later job on top of an old PR. Pushing to a
+reviewed PR leaves it in `human-review`; put `agent:review` back to have
+the agent review it again, and the issue returns to `in-review`. To retry
+a failed review, put `agent:review` back on the PR. Moving an issue off
+the PR track (`hold`, `wontfix`) takes it out of the poll.
 
 ### Explore
 
