@@ -242,6 +242,21 @@ describe('jobs and events', () => {
     expect(store.latestIssueJobs([]).size).toBe(0)
   })
 
+  it('lists the running jobs, newest first', () => {
+    const start = (id: string) =>
+      store.startJob({
+        id,
+        repo: 'acme/web',
+        kind: 'implement',
+        items: [{ issue: 1 }],
+      })
+    start('old')
+    start('done')
+    start('new')
+    store.finishJob('done', { status: 'succeeded', outcome: 'Opened a PR' })
+    expect(store.runningJobs().map(({ id }) => id)).toEqual(['new', 'old'])
+  })
+
   it('records a job’s events in order', () => {
     store.startJob({
       id: 'a',

@@ -2,6 +2,7 @@ import type {
   BoardColumn,
   IssueRecord,
   IssueStatus,
+  JobRecord,
   RunJobPayload,
 } from './types'
 
@@ -40,6 +41,27 @@ export const STATUS_COLUMN: { readonly [S in IssueStatus]: BoardColumn } = {
   wontfix: 'done',
   duplicate: 'done',
 }
+
+/** True when the status is its column's name, so a badge on the card would only repeat the column. */
+export const statusIsColumnName = (status: IssueStatus): boolean =>
+  STATUS_COLUMN[status] === status
+
+/**
+ * The job an agent is working the issue in: one whose items hold the issue,
+ * or its PR in the same repo (repos match case-insensitively). `running` is newest first, so the newest wins.
+ */
+export const runningJobOf = (
+  issue: IssueRecord,
+  running: readonly JobRecord[],
+): JobRecord | null =>
+  running.find(({ repo, items }) =>
+    items.some((item) =>
+      'pr' in item
+        ? item.pr === issue.prNumber &&
+          repo.toLowerCase() === issue.repo.toLowerCase()
+        : item.issue === issue.id,
+    ),
+  ) ?? null
 
 /** Every status, in the order the board's columns read. */
 export const ISSUE_STATUSES = Object.keys(STATUS_COLUMN) as IssueStatus[]

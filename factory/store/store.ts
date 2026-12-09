@@ -266,6 +266,8 @@ export type Store = {
   listIssueJobs: (issueId: number) => JobRecord[]
   /** The newest job of each issue asked about. Issues no job worked are left out. */
   latestIssueJobs: (issueIds: readonly number[]) => Map<number, JobRecord>
+  /** The jobs still running, newest first. */
+  runningJobs: () => JobRecord[]
   /** Parks every job still `running` as blocked: the daemon that ran it is gone. Returns them. */
   abandonRunningJobs: (outcome: string) => JobRecord[]
   /** `jobId` null records one of the daemon's own events. */
@@ -604,6 +606,14 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
       }
       return latest
     },
+
+    runningJobs: () =>
+      db
+        .prepare(
+          "SELECT * FROM jobs WHERE status = 'running' ORDER BY seq DESC",
+        )
+        .all()
+        .map((row) => toJob(row as Row)),
 
     abandonRunningJobs: (outcome) => {
       const running = db

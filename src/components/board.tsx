@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 
+import { CircleNotchIcon } from '@phosphor-icons/react'
 import { useQuery } from '@tanstack/react-query'
 
 import { IssueSheet } from '@/components/issue-sheet'
@@ -25,6 +26,7 @@ import {
   BOARD_COLUMNS,
   COLUMN_TITLES,
   formatIssueId,
+  statusIsColumnName,
 } from '../../factory/store/issues'
 
 const ALL_REPOS = '__all__'
@@ -38,39 +40,53 @@ const boardUrl = (repo: string | null, allDone: boolean): string => {
 }
 
 const IssueCard = ({
-  card: { issue, latestJob },
+  card: { issue, latestJob, runningJob },
   onOpen,
 }: {
   card: BoardCard
   onOpen: (id: number) => void
-}) => (
-  <Card
-    size="sm"
-    role="button"
-    tabIndex={0}
-    onClick={() => onOpen(issue.id)}
-    onKeyDown={(event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        onOpen(issue.id)
-      }
-    }}
-    className="hover:ring-foreground/20 focus-visible:ring-ring cursor-pointer gap-1.5 px-3 py-3 outline-none focus-visible:ring-2"
-  >
-    <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
-      <span className="font-mono">{formatIssueId(issue.id)}</span>
-      <span className="truncate">{issue.repo}</span>
-    </div>
-    <p className="leading-snug font-medium">{issue.title}</p>
-    <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-      <Badge variant="outline">{issue.status}</Badge>
-      {issue.prNumber !== null && (
-        <PrLink repo={issue.repo} prNumber={issue.prNumber} />
-      )}
-      {latestJob && <JobStatusLink job={latestJob} />}
-    </div>
-  </Card>
-)
+}) => {
+  const job = runningJob ?? latestJob
+  return (
+    <Card
+      size="sm"
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen(issue.id)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen(issue.id)
+        }
+      }}
+      className="hover:ring-foreground/20 focus-visible:ring-ring cursor-pointer gap-1.5 px-3 py-3 outline-none focus-visible:ring-2"
+    >
+      <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
+        <span className="flex items-center gap-1">
+          <span className="font-mono">{formatIssueId(issue.id)}</span>
+          {runningJob && (
+            <CircleNotchIcon
+              className="size-3 animate-spin"
+              role="img"
+              alt={`${runningJob.kind} running`}
+            />
+          )}
+        </span>
+        <span className="truncate">{issue.repo}</span>
+      </div>
+      <p className="leading-snug font-medium">{issue.title}</p>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+        {!statusIsColumnName(issue.status) && (
+          <Badge variant="outline">{issue.status}</Badge>
+        )}
+        {issue.prNumber !== null && (
+          <PrLink repo={issue.repo} prNumber={issue.prNumber} />
+        )}
+        {job && <JobStatusLink job={job} hideStatus={job === runningJob} />}
+      </div>
+    </Card>
+  )
+}
 
 const BoardFilters = ({
   repo,

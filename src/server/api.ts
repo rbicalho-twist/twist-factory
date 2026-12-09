@@ -25,6 +25,8 @@ export type RepoOption = {
 export type BoardCard = {
   readonly issue: IssueRecord
   readonly latestJob: JobRecord | null
+  /** The job an agent is working the issue or its PR in right now. */
+  readonly runningJob: JobRecord | null
 }
 
 export type BoardView = { readonly [C in BoardColumn]: readonly BoardCard[] }

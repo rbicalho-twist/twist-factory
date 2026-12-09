@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { runNowPayload } from './issues'
-import type { IssueRecord, IssueStatus } from './types'
+import {
+  ISSUE_STATUSES,
+  runningJobOf,
+  runNowPayload,
+  statusIsColumnName,
+} from './issues'
+import type { IssueRecord, IssueStatus, JobRecord } from './types'
 
 const issue = (
   status: IssueStatus,
@@ -65,5 +70,64 @@ describe('run now', () => {
         `LOC-7 is \`${status}\`. Set it to \`ready\`, \`explore\` or \`spec\` to run a job on it.`,
       )
     }
+  })
+})
+
+describe('status badge', () => {
+  it('names the column for in-progress, in-review and done only', () => {
+    expect(ISSUE_STATUSES.filter(statusIsColumnName)).toEqual([
+      'in-progress',
+      'in-review',
+      'done',
+    ])
+  })
+})
+
+describe('running job', () => {
+  const job = (
+    id: string,
+    items: JobRecord['items'],
+    fields: Partial<JobRecord> = {},
+  ): JobRecord => ({
+    id,
+    repo: 'acme/web',
+    kind: 'implement',
+    items,
+    status: 'running',
+    startedAt: '2026-12-08T10:00:00.000Z',
+    finishedAt: null,
+    runDir: null,
+    outcome: null,
+    ...fields,
+  })
+
+  it('finds a job working the issue', () => {
+    const running = [job('other', [{ issue: 8 }]), job('mine', [{ issue: 7 }])]
+    expect(runningJobOf(issue('in-progress'), running)?.id).toBe('mine')
+  })
+
+  it("finds a review of the issue's PR in the same repo", () => {
+    const running = [
+      job('elsewhere', [{ pr: 12 }], { kind: 'review', repo: 'acme/api' }),
+      job('review', [{ pr: 12 }], { kind: 'review', repo: 'Acme/Web' }),
+    ]
+    expect(
+      runningJobOf(issue('in-review', { prNumber: 12 }), running)?.id,
+    ).toBe('review')
+  })
+
+  it('takes the first match, the running list being newest first', () => {
+    const running = [
+      job('review', [{ pr: 12 }], { kind: 'review' }),
+      job('explore', [{ issue: 7 }], { kind: 'explore' }),
+    ]
+    expect(
+      runningJobOf(issue('in-review', { prNumber: 12 }), running)?.id,
+    ).toBe('review')
+  })
+
+  it('is null when nothing works the issue', () => {
+    const running = [job('pr-number-clash', [{ pr: 7 }])]
+    expect(runningJobOf(issue('ready'), running)).toBeNull()
   })
 })
