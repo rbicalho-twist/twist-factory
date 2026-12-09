@@ -6,7 +6,6 @@ import { CircleNotchIcon } from '@phosphor-icons/react'
 import { useQuery } from '@tanstack/react-query'
 
 import { IssueSheet } from '@/components/issue-sheet'
-import { JobStatusLink } from '@/components/job-status'
 import { PrLink } from '@/components/pr-link'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -59,8 +58,6 @@ const IssueCard = ({
   onOpen: (id: number) => void
 }) => {
   const badge = humanBadge(issue, latestJob)
-  // A Needs human card's badge already says what the last job came to.
-  const job = runningJob ?? (badge === null ? latestJob : null)
   return (
     <Card
       size="sm"
@@ -78,18 +75,8 @@ const IssueCard = ({
       className="hover:ring-foreground/20 focus-visible:ring-ring cursor-pointer gap-1.5 px-3 py-3 outline-none focus-visible:ring-2"
     >
       <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
-        <span className="flex shrink-0 items-center gap-1">
-          <span className="font-mono whitespace-nowrap">
-            {formatIssueId(issue.id)}
-          </span>
-          {runningJob && (
-            <CircleNotchIcon
-              weight="bold"
-              className="size-3 animate-spin"
-              role="img"
-              alt={`${runningJob.kind} running`}
-            />
-          )}
+        <span className="shrink-0 font-mono whitespace-nowrap">
+          {formatIssueId(issue.id)}
         </span>
         <a
           href={paths.gitHubRepo(issue.repo)}
@@ -103,7 +90,18 @@ const IssueCard = ({
         </a>
       </div>
       <p className="leading-snug font-medium">{issue.title}</p>
-      <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+      <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs empty:hidden">
+        {runningJob && (
+          <Badge variant="info">
+            <CircleNotchIcon
+              weight="bold"
+              className="animate-spin"
+              aria-hidden
+              data-icon="inline-start"
+            />
+            running…
+          </Badge>
+        )}
         {badge !== null && (
           <Badge variant={HUMAN_BADGE_VARIANT[issue.status]}>{badge}</Badge>
         )}
@@ -113,7 +111,6 @@ const IssueCard = ({
         {issue.prNumber !== null && (
           <PrLink repo={issue.repo} prNumber={issue.prNumber} />
         )}
-        {job && <JobStatusLink job={job} hideStatus={job === runningJob} />}
       </div>
     </Card>
   )

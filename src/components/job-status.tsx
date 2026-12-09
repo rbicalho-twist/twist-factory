@@ -13,14 +13,8 @@ const VARIANT: {
   'nothing-to-do': 'outline',
 }
 
-/** The job's kind and, unless `hideStatus`, its status, linking to its log. */
-const JobStatusLink = ({
-  job,
-  hideStatus = false,
-}: {
-  job: JobRecord
-  hideStatus?: boolean
-}) => (
+/** The job's kind and status, linking to its log. */
+const JobStatusLink = ({ job }: { job: JobRecord }) => (
   <a
     href={paths.jobLog(job.id)}
     target="_blank"
@@ -30,7 +24,7 @@ const JobStatusLink = ({
     className="inline-flex items-center gap-1 hover:underline"
   >
     <span>{job.kind}</span>
-    {!hideStatus && <Badge variant={VARIANT[job.status]}>{job.status}</Badge>}
+    <Badge variant={VARIANT[job.status]}>{job.status}</Badge>
   </a>
 )
 
