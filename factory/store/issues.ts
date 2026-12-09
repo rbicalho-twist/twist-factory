@@ -42,9 +42,15 @@ export const STATUS_COLUMN: { readonly [S in IssueStatus]: BoardColumn } = {
   duplicate: 'done',
 }
 
-/** True when the status is its column's name, so a badge on the card would only repeat the column. */
-export const statusIsColumnName = (status: IssueStatus): boolean =>
-  STATUS_COLUMN[status] === status
+/** Statuses that only mean "waiting for a job", which the Queue column already says. */
+const WAITING_STATUSES: ReadonlySet<IssueStatus> = new Set(['ready', 'queued'])
+
+/**
+ * True when a status badge on the card would only repeat its column: the
+ * status is the column's name, or one that only waits in the Queue column for a job.
+ */
+export const statusBadgeIsRedundant = (status: IssueStatus): boolean =>
+  STATUS_COLUMN[status] === status || WAITING_STATUSES.has(status)
 
 /**
  * The job an agent is working the issue in: one whose items hold the issue,

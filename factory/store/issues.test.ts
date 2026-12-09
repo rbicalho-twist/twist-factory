@@ -4,7 +4,7 @@ import {
   ISSUE_STATUSES,
   runningJobOf,
   runNowPayload,
-  statusIsColumnName,
+  statusBadgeIsRedundant,
 } from './issues'
 import type { IssueRecord, IssueStatus, JobRecord } from './types'
 
@@ -74,11 +74,28 @@ describe('run now', () => {
 })
 
 describe('status badge', () => {
-  it('names the column for in-progress, in-review and done only', () => {
-    expect(ISSUE_STATUSES.filter(statusIsColumnName)).toEqual([
-      'in-progress',
-      'in-review',
-      'done',
+  it('repeats the column for in-progress, in-review and done', () => {
+    expect(statusBadgeIsRedundant('in-progress')).toBe(true)
+    expect(statusBadgeIsRedundant('in-review')).toBe(true)
+    expect(statusBadgeIsRedundant('done')).toBe(true)
+  })
+
+  it('repeats the queue for ready and queued, which wait for a job', () => {
+    expect(statusBadgeIsRedundant('ready')).toBe(true)
+    expect(statusBadgeIsRedundant('queued')).toBe(true)
+  })
+
+  it('shows on every other status', () => {
+    expect(
+      ISSUE_STATUSES.filter((status) => !statusBadgeIsRedundant(status)),
+    ).toEqual([
+      'hold',
+      'explore',
+      'spec',
+      'blocked',
+      'needs-human',
+      'wontfix',
+      'duplicate',
     ])
   })
 })

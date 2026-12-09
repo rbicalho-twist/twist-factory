@@ -26,7 +26,7 @@ import {
   BOARD_COLUMNS,
   COLUMN_TITLES,
   formatIssueId,
-  statusIsColumnName,
+  statusBadgeIsRedundant,
 } from '../../factory/store/issues'
 
 const ALL_REPOS = '__all__'
@@ -76,7 +76,7 @@ const IssueCard = ({
       </div>
       <p className="leading-snug font-medium">{issue.title}</p>
       <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-        {!statusIsColumnName(issue.status) && (
+        {!statusBadgeIsRedundant(issue.status) && (
           <Badge variant="outline">{issue.status}</Badge>
         )}
         {issue.prNumber !== null && (
