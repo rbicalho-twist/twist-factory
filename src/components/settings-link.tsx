@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 
-import { GearSixIcon } from '@phosphor-icons/react'
+import { GearIcon } from '@phosphor-icons/react'
 
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/utils/cn'
@@ -23,7 +23,7 @@ const SettingsLink = () => {
         active && 'bg-muted text-foreground',
       )}
     >
-      <GearSixIcon className="size-5" weight={active ? 'fill' : 'regular'} />
+      <GearIcon className="size-5" weight={active ? 'fill' : 'regular'} />
     </Link>
   )
 }

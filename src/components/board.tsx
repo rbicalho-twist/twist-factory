@@ -21,6 +21,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import type { BoardCard, BoardView, RepoOption } from '@/server/api'
 import { fetchJson } from '@/utils/fetch-json'
+import { paths } from '@/utils/paths'
 import { BOARD_QUERY_KEY, POLL_MS, REPOS_QUERY_KEY } from '@/utils/query-keys'
 import {
   BOARD_COLUMNS,
@@ -67,6 +68,8 @@ const IssueCard = ({
       tabIndex={0}
       onClick={() => onOpen(issue.id)}
       onKeyDown={(event) => {
+        // Keys on nested links (repo, PR) belong to the link, not the card.
+        if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           onOpen(issue.id)
@@ -75,17 +78,29 @@ const IssueCard = ({
       className="hover:ring-foreground/20 focus-visible:ring-ring cursor-pointer gap-1.5 px-3 py-3 outline-none focus-visible:ring-2"
     >
       <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
-        <span className="flex items-center gap-1">
-          <span className="font-mono">{formatIssueId(issue.id)}</span>
+        <span className="flex shrink-0 items-center gap-1">
+          <span className="font-mono whitespace-nowrap">
+            {formatIssueId(issue.id)}
+          </span>
           {runningJob && (
             <CircleNotchIcon
+              weight="bold"
               className="size-3 animate-spin"
               role="img"
               alt={`${runningJob.kind} running`}
             />
           )}
         </span>
-        <span className="truncate">{issue.repo}</span>
+        <a
+          href={paths.gitHubRepo(issue.repo)}
+          target="_blank"
+          rel="noreferrer"
+          title={issue.repo}
+          onClick={(event) => event.stopPropagation()}
+          className="min-w-0 truncate hover:underline"
+        >
+          {issue.repo.split('/').pop()}
+        </a>
       </div>
       <p className="leading-snug font-medium">{issue.title}</p>
       <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
