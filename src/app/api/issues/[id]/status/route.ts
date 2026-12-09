@@ -5,6 +5,7 @@ import { getStore } from '@/server/store'
 import {
   formatIssueId,
   ISSUE_STATUSES,
+  PR_STATUSES,
 } from '../../../../../../factory/store/issues'
 import type { IssueStatus } from '../../../../../../factory/store/types'
 
@@ -17,7 +18,8 @@ const StatusBody = z.object({ from: Status, to: Status }).strict()
 /**
  * Compare-and-set: moves the issue to `to` only if it is still `from`. A
  * lost race answers 409, so the sheet says so and refreshes. Only jobs move
- * issues into or out of `in-progress`.
+ * issues into or out of `in-progress`, and only the PR poll moves them into
+ * `in-review` or `human-review`.
  */
 export const PUT = async (
   request: Request,
@@ -38,6 +40,10 @@ export const PUT = async (
   if (to === 'in-progress') {
     // With no job holding it, nothing would ever move it out again.
     return fail(409, 'Only a job can take an issue in progress.')
+  }
+  if (PR_STATUSES.has(to)) {
+    // The PR poll would undo it on its next tick, to match the PR.
+    return fail(409, `Only its PR moves an issue to \`${to}\`.`)
   }
   const store = getStore()
   if (!store.setIssueStatus(issue.id, from, to)) {

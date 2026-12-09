@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 
 import {
   BOARD_COLUMNS,
+  compareNeedsHuman,
   formatIssueId,
   ISSUE_STATUSES,
   STATUS_COLUMN,
@@ -145,6 +146,40 @@ export const MIGRATIONS: readonly string[] = [
     at TEXT NOT NULL
   );
   CREATE INDEX issue_activity_issue ON issue_activity (issue_id, id);
+  `,
+  // 5: `human-review`: the agent reviewed the PR and a person takes it from
+  // there. SQLite can't alter a CHECK, so the table is rebuilt; the
+  // migration runs with foreign keys off and checks them before it commits.
+  `
+  CREATE TABLE issues_v5 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL COLLATE NOCASE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('hold', 'explore', 'ready', 'spec',
+      'queued', 'in-progress', 'in-review', 'human-review', 'blocked',
+      'needs-human', 'done', 'wontfix', 'duplicate')),
+    parent_id INTEGER REFERENCES issues (id),
+    position INTEGER,
+    depends_on TEXT NOT NULL DEFAULT '[]',
+    duplicate_of INTEGER REFERENCES issues (id),
+    pr_number INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    status_changed_at TEXT NOT NULL
+  );
+  INSERT INTO issues_v5 SELECT id, repo, title, description, status,
+    parent_id, position, depends_on, duplicate_of, pr_number, created_at,
+    updated_at, status_changed_at FROM issues;
+  UPDATE sqlite_sequence SET seq = max(seq,
+    (SELECT seq FROM sqlite_sequence WHERE name = 'issues'))
+    WHERE name = 'issues_v5';
+  DROP TABLE issues;
+  ALTER TABLE issues_v5 RENAME TO issues;
+  CREATE INDEX issues_status ON issues (status, created_at);
+  CREATE INDEX issues_status_changed ON issues (status_changed_at);
+  CREATE INDEX issues_repo ON issues (repo, status);
+  CREATE INDEX issues_parent ON issues (parent_id, position);
   `,
 ]
 
@@ -317,9 +352,14 @@ export type Store = {
   ) => IssueRecord[]
   /** By position. */
   listSpecChildren: (specId: number) => IssueRecord[]
-  listInReviewIssues: (repo: string) => IssueRecord[]
   /**
-   * Each column oldest first, except Done, which shows the most recently
+   * The repo's issues with a PR whose state decides their status:
+   * `in-review`, `human-review`, or `blocked`. Oldest first.
+   */
+  listPrTrackIssues: (repo: string) => IssueRecord[]
+  /**
+   * Each column oldest first, except Needs human, which puts failures, then
+   * decisions, then PRs to review, and Done, which shows the most recently
    * finished first and, unless asked for everything, only the last 7 days.
    */
   board: (filter?: BoardFilter) => Board
@@ -418,10 +458,20 @@ const migrate = (db: DatabaseSync): void => {
   const { user_version: current } = db.prepare('PRAGMA user_version').get() as {
     user_version: number
   }
+  // Off, so a migration can rebuild a table others point at. The pragma is
+  // a no-op inside a transaction, hence out here; each migration checks the
+  // keys itself before it commits.
+  db.exec('PRAGMA foreign_keys = OFF')
   for (let version = current; version < MIGRATIONS.length; version++) {
     db.exec('BEGIN')
     try {
       db.exec(MIGRATIONS[version])
+      const broken = db.prepare('PRAGMA foreign_key_check').all()
+      if (broken.length > 0) {
+        throw new Error(
+          `Migration ${version + 1} broke ${broken.length} foreign keys.`,
+        )
+      }
       db.exec(`PRAGMA user_version = ${version + 1}`)
       db.exec('COMMIT')
     } catch (error) {
@@ -442,8 +492,8 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
   // WAL lets the dashboard read while the daemon writes.
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA busy_timeout = 5000')
-  db.exec('PRAGMA foreign_keys = ON')
   migrate(db)
+  db.exec('PRAGMA foreign_keys = ON')
   const clock = options.now ?? (() => new Date())
   const now = () => clock().toISOString()
 
@@ -831,10 +881,11 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
         .all(specId)
         .map((row) => toIssue(row as Row)),
 
-    listInReviewIssues: (repo) =>
+    listPrTrackIssues: (repo) =>
       db
         .prepare(
-          "SELECT * FROM issues WHERE repo = ? AND status = 'in-review' ORDER BY id",
+          `SELECT * FROM issues WHERE repo = ? AND pr_number IS NOT NULL
+             AND status IN ('in-review', 'human-review', 'blocked') ORDER BY id`,
         )
         .all(repo)
         .map((row) => toIssue(row as Row)),
@@ -865,6 +916,7 @@ export const openStore = (file: string, options: StoreOptions = {}): Store => {
       ) as Record<BoardColumn, IssueRecord[]>
       for (const issue of issues)
         columns[STATUS_COLUMN[issue.status]].push(issue)
+      columns['needs-human'].sort(compareNeedsHuman)
       columns.done.sort(
         (a, b) =>
           b.statusChangedAt.localeCompare(a.statusChangedAt) || b.id - a.id,

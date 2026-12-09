@@ -3,7 +3,7 @@ import type { IssueRecord, IssueStatus } from './store/types'
 // A spec's program counter. The decompose run files the spec's children in
 // the store, each with a `position` and the positions it `dependsOn`. The
 // frontier is the lowest-position `queued` child whose dependencies all have
-// a PR open (`in-review`) or merged (`done`). Pure: the spec job reads the
+// a PR open (`in-review`, `human-review`) or merged (`done`). Pure: the spec job reads the
 // children from the store and hands them in.
 
 export type SpecChild = Pick<IssueRecord, 'id' | 'status' | 'dependsOn'> & {
@@ -30,7 +30,7 @@ export type Survey =
   | { readonly mode: 'drained' }
 
 /** A dependency at one of these no longer holds its dependants back. */
-const MET: readonly IssueStatus[] = ['in-review', 'done']
+const MET: readonly IssueStatus[] = ['in-review', 'human-review', 'done']
 
 /** Left for the operator. The queue goes on past them. */
 const PARKED: readonly IssueStatus[] = ['blocked', 'needs-human', 'hold']

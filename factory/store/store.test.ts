@@ -366,6 +366,37 @@ describe('migrating a version 2 store', () => {
   })
 })
 
+describe('migrating a version 4 store', () => {
+  it('keeps its issues and their activity, and takes human-review', () => {
+    store.close()
+    fs.rmSync(file)
+    const db = new DatabaseSync(file)
+    db.exec('PRAGMA foreign_keys = ON')
+    for (const migration of MIGRATIONS.slice(0, 4)) db.exec(migration)
+    db.exec('PRAGMA user_version = 4')
+    db.exec(
+      `INSERT INTO repos (repo, created_at, updated_at) VALUES ('acme/web', 't', 't');
+       INSERT INTO issues (id, repo, title, description, status, pr_number, created_at, updated_at, status_changed_at)
+         VALUES (7, 'acme/web', 'Spec', '', 'spec', NULL, 't', 't', 't'),
+                (8, 'acme/web', 'Child', '', 'in-review', 12, 't', 't', 't');
+       UPDATE issues SET parent_id = 7, position = 1 WHERE id = 8;
+       INSERT INTO issue_activity (issue_id, job_id, kind, body, at) VALUES (8, NULL, 'status', 'Opened', 't');`,
+    )
+    db.close()
+    store = openStore(file)
+    expect(store.getIssue(8)).toMatchObject({
+      parentId: 7,
+      prNumber: 12,
+      status: 'in-review',
+    })
+    expect(store.listActivity(8).map(({ body }) => body)).toEqual(['Opened'])
+    expect(store.setIssueStatus(8, 'in-review', 'human-review')).toBe(true)
+    expect(
+      store.createIssue({ repo: 'acme/web', title: 'New', description: '' }).id,
+    ).toBe(9)
+  })
+})
+
 describe('commands', () => {
   it('queues run-job commands and consumes them once, oldest first', () => {
     const first = store.enqueueCommand({
@@ -651,17 +682,27 @@ describe('issues', () => {
     expect(store.findIssueByPr('acme/web', 18)).toBeUndefined()
   })
 
-  it('lists the in-review issues of a repo', () => {
+  it('lists the issues of a repo whose PR decides their status', () => {
     store.addRepo({ repo: 'acme/api' })
-    const reviewed = fileIssue('In review')
+    const onTrack = (['in-review', 'human-review', 'blocked'] as const).map(
+      (status) => {
+        const issue = fileIssue(status)
+        store.setIssueStatus(issue.id, 'ready', status)
+        store.setIssuePr(issue.id, issue.id)
+        return issue.id
+      },
+    )
+    const noPr = fileIssue('Blocked before a PR')
+    store.setIssueStatus(noPr.id, 'ready', 'blocked')
+    const held = fileIssue('Held')
+    store.setIssueStatus(held.id, 'ready', 'hold')
+    store.setIssuePr(held.id, 40)
     const other = fileIssue('Elsewhere', 'acme/api')
-    fileIssue('Still ready')
-    for (const { id } of [reviewed, other]) {
-      store.setIssueStatus(id, 'ready', 'in-review')
-    }
-    expect(store.listInReviewIssues('Acme/Web').map(({ id }) => id)).toEqual([
-      reviewed.id,
-    ])
+    store.setIssueStatus(other.id, 'ready', 'in-review')
+    store.setIssuePr(other.id, 41)
+    expect(store.listPrTrackIssues('Acme/Web').map(({ id }) => id)).toEqual(
+      onTrack,
+    )
   })
 
   it('appends activity and lists it in order, filtered by kind', () => {
@@ -768,6 +809,7 @@ describe('issues', () => {
       ['queued', 'queued'],
       ['in-progress', 'in-progress'],
       ['in-review', 'in-review'],
+      ['human-review', 'human-review'],
       ['blocked', 'blocked'],
       ['needs-human', 'needs-human'],
       ['done', 'done'],
@@ -787,10 +829,32 @@ describe('issues', () => {
       'queued',
     ])
     expect(titles(board['in-progress'])).toEqual(['in-progress'])
-    expect(titles(board['in-review'])).toEqual(['in-review'])
-    expect(titles(board['needs-attention'])).toEqual(['blocked', 'needs-human'])
+    expect(titles(board['agent-review'])).toEqual(['in-review'])
+    // Failures first, then decisions, then PRs to review.
+    expect(titles(board['needs-human'])).toEqual([
+      'blocked',
+      'needs-human',
+      'human-review',
+    ])
     // Done is newest first.
     expect(titles(board.done)).toEqual(['duplicate', 'wontfix', 'done'])
+  })
+
+  it('keeps Needs human oldest first within each kind', () => {
+    for (const [title, status] of [
+      ['Old PR', 'human-review'],
+      ['Old failure', 'blocked'],
+      ['New PR', 'human-review'],
+      ['New failure', 'blocked'],
+    ] as const) {
+      store.setIssueStatus(fileIssue(title).id, 'ready', status)
+    }
+    expect(titles(store.board()['needs-human'])).toEqual([
+      'Old failure',
+      'New failure',
+      'Old PR',
+      'New PR',
+    ])
   })
 
   it('filters the board by repo', () => {

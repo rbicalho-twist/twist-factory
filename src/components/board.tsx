@@ -26,8 +26,19 @@ import {
   BOARD_COLUMNS,
   COLUMN_TITLES,
   formatIssueId,
+  humanBadge,
   statusBadgeIsRedundant,
 } from '../../factory/store/issues'
+import type { IssueStatus } from '../../factory/store/types'
+
+/** A failure reads red, a decision grey, a PR to review in the primary colour. */
+const HUMAN_BADGE_VARIANT: Partial<
+  Record<IssueStatus, 'default' | 'secondary' | 'destructive'>
+> = {
+  'human-review': 'default',
+  'needs-human': 'secondary',
+  blocked: 'destructive',
+}
 
 const ALL_REPOS = '__all__'
 
@@ -46,7 +57,9 @@ const IssueCard = ({
   card: BoardCard
   onOpen: (id: number) => void
 }) => {
-  const job = runningJob ?? latestJob
+  const badge = humanBadge(issue, latestJob)
+  // A Needs human card's badge already says what the last job came to.
+  const job = runningJob ?? (badge === null ? latestJob : null)
   return (
     <Card
       size="sm"
@@ -76,6 +89,9 @@ const IssueCard = ({
       </div>
       <p className="leading-snug font-medium">{issue.title}</p>
       <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+        {badge !== null && (
+          <Badge variant={HUMAN_BADGE_VARIANT[issue.status]}>{badge}</Badge>
+        )}
         {!statusBadgeIsRedundant(issue.status) && (
           <Badge variant="outline">{issue.status}</Badge>
         )}

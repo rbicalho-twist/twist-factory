@@ -100,7 +100,8 @@ factory holding the lock) retries about every ten seconds. Check
 | `FACTORY_CONCURRENCY` | `1`                | How many jobs run at once.                   |
 
 Polling costs one `gh search prs` for `agent:review` per tick, however many
-repos are registered, plus one `gh pr list` per repo with issues in review.
+repos are registered, plus one `gh pr list` per repo with issues whose PR
+decides their status.
 When the search fails or looks stale, the factory lists each repo's PRs
 instead.
 
@@ -115,15 +116,21 @@ localhost with no auth, and reads and writes the same store the daemon
 does, so what it shows is what the daemon is doing. It refreshes every five
 seconds.
 
-- **The board** has five columns, filtered by repo: Queue, In progress, In
-  review, Needs attention and Done. Done shows the last 7 days unless you
-  switch on "All of Done".
+- **The board** has five columns, filtered by repo: Queue, In progress,
+  Agent review, Needs human and Done. Done shows the last 7 days unless you
+  switch on "All of Done". Each column says whose turn it is: Agent review
+  is the agent's, Needs human is yours. Every Needs human card has a badge
+  saying what it needs: **Implement failed**, **Explore failed**, **Spec
+  failed** or **Review failed** for a failed job, **Needs decision** for a
+  `needs-human` issue, and **Review PR** for a PR the agent has reviewed.
+  Failures come first, then decisions, then PRs to review.
 - **New issue** asks for a repo (active or paused; disabled repos are left
   out), a title and a description, and files the issue as `ready`.
 - **Clicking a card** opens a side sheet: edit the title and description,
   change the status, read the activity timeline, follow the jobs to their
   logs, and open the PR. Editing and the status select are locked while the
-  issue is `in-progress`.
+  issue is `in-progress`. `in-review` and `human-review` can't be picked:
+  the PR decides them.
 
 ## Local issues
 
@@ -131,20 +138,21 @@ Every issue lives in the factory's store, never on GitHub. Each has a
 global id shown as `LOC-<id>` (`LOC-42`), which can't be mistaken for a PR
 number, and one status:
 
-| Status        | Column          | Meaning                                         |
-| ------------- | --------------- | ----------------------------------------------- |
-| `hold`        | Queue           | Parked by you. The factory leaves it alone.     |
-| `explore`     | Queue           | Waiting for the repo's explore batch.           |
-| `ready`       | Queue           | Waiting for implement. New issues start here.   |
-| `spec`        | Queue           | A spec with work left.                          |
-| `queued`      | Queue           | A spec child waiting its turn.                  |
-| `in-progress` | In progress     | A job holds it.                                 |
-| `in-review`   | In review       | Its PR is open.                                 |
-| `blocked`     | Needs attention | A job failed or was interrupted.                |
-| `needs-human` | Needs attention | Explore, or a PR closed unmerged, stopped here. |
-| `done`        | Done            | Its PR merged, or every spec child is done.     |
-| `wontfix`     | Done            | Closed by you.                                  |
-| `duplicate`   | Done            | Explore found it duplicates another issue.      |
+| Status         | Column       | Meaning                                                |
+| -------------- | ------------ | ------------------------------------------------------ |
+| `hold`         | Queue        | Parked by you. The factory leaves it alone.            |
+| `explore`      | Queue        | Waiting for the repo's explore batch.                  |
+| `ready`        | Queue        | Waiting for implement. New issues start here.          |
+| `spec`         | Queue        | A spec with work left.                                 |
+| `queued`       | Queue        | A spec child waiting its turn.                         |
+| `in-progress`  | In progress  | A job holds it.                                        |
+| `in-review`    | Agent review | Its PR is open, waiting for or under the agent review. |
+| `human-review` | Needs human  | The agent reviewed its PR. Yours to review and merge.  |
+| `blocked`      | Needs human  | A job, or the review of its PR, failed or was stopped. |
+| `needs-human`  | Needs human  | Explore, or a PR closed unmerged, stopped here.        |
+| `done`         | Done         | Its PR merged, or every spec child is done.            |
+| `wontfix`      | Done         | Closed by you.                                         |
+| `duplicate`    | Done         | Explore found it duplicates another issue.             |
 
 The factory takes the oldest waiting issue first. Every status change, by
 the daemon or the dashboard, names the status it expects to replace, so
@@ -171,10 +179,28 @@ ticket LOC-<id>`) with its title and description folded below. The issue
 then records the PR and moves to `in-review`. A failed or interrupted job
 moves it to `blocked` with an `error` entry.
 
-Each tick the daemon checks the PRs of `in-review` issues, with one `gh pr
-list` per repo that has any. A merged PR moves its issue to `done`. One
-closed without merging moves it to `needs-human`, with a `status` entry
-saying so. An open PR leaves it in review.
+The PR is the source of truth for every issue it belongs to that is
+`in-review`, `human-review` or `blocked`. Each tick the daemon checks those
+PRs, with one `gh pr list` per repo that has any, and moves each issue
+where its PR says:
+
+| The PR                                      | The issue      |
+| ------------------------------------------- | -------------- |
+| merged                                      | `done`         |
+| closed without merging                      | `needs-human`  |
+| open, `agent:review` or `agent:in-progress` | `in-review`    |
+| open, `agent:blocked`                       | `blocked`      |
+| open, draft                                 | `in-review`    |
+| open, ready for review                      | `human-review` |
+
+Each move to `needs-human`, `blocked` or `human-review` writes a `status`
+entry saying why. A `blocked` issue leaves only when its PR merges or
+asks for a review again, since it may have failed a later job on top of an
+old PR. Pushing to a reviewed PR leaves it in `human-review`;
+put `agent:review` back to have the agent review it again, and the issue
+returns to `in-review`. To retry a failed review, put `agent:review` back
+on the PR. Moving an issue off the PR track (`hold`, `wontfix`) takes it out
+of the poll.
 
 ### Explore
 
@@ -197,7 +223,7 @@ agent cuts it into an ordered queue, and the factory files each one as a
 `queued` **spec child** with a `position` and the positions it depends on,
 then sets the spec back to `spec`. Otherwise the job builds the frontier
 child, the lowest-position `queued` one whose dependencies are all
-`in-review` or `done`, exactly as implement builds a ready issue but on
+`in-review`, `human-review` or `done`, exactly as implement builds a ready issue but on
 `agent/spec-loc-<spec>-loc-<ticket>-<stamp>`, with a PR footer naming the
 ticket and its spec. Once every child is `done` the spec moves to `done`;
 while every child is at least in review there is nothing to do. A failed

@@ -34,6 +34,15 @@ describe('surveyQueue', () => {
     })
   })
 
+  it('counts a dependency waiting on a human review as met', () => {
+    expect(
+      surveyQueue([
+        child(11, 1, { status: 'human-review' }),
+        child(12, 2, { dependsOn: [1] }),
+      ]),
+    ).toMatchObject({ mode: 'implement', ticket: 12 })
+  })
+
   it('skips a child whose dependency is still queued or being built', () => {
     expect(
       surveyQueue([

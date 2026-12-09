@@ -8,7 +8,7 @@ import { implementIssue } from './jobs/implement'
 import { reviewPullRequest } from './jobs/review'
 import { advanceSpecs } from './jobs/spec'
 import { ensureLabels } from './labels'
-import { pollMerges, type MergeMove } from './merge-poll'
+import { pollPrs, type PrMoveTo } from './pr-poll'
 import {
   isBatchJob,
   itemNumber,
@@ -34,12 +34,12 @@ import { pruneOldWorktrees } from './workspace'
 
 // The daemon: poll the review label across every active repo, and the
 // store for `ready`, `explore` and `spec` issues, run what they ask for,
-// poll again. Each
-// tick also checks the PRs of `in-review` issues, and moves those merged or
-// closed. It runs up to `concurrency` jobs at once (one by default); every
-// job has its own worktree, port, run dir and process group, so more than
-// one needs nothing else. After a job ends it polls at once, and idles only
-// when there was nothing to do.
+// poll again. Each tick also checks the PRs of issues in review, human
+// review or blocked on a review, and moves each where its PR says. It runs
+// up to `concurrency` jobs at once (one by default); every job has its own
+// worktree, port, run dir and process group, so more than one needs nothing
+// else. After a job ends it polls at once, and idles only when there was
+// nothing to do.
 //
 // The registry is read afresh every tick, so a repo added, paused or
 // resumed with `factory repo` counts from the next one. Ticks that do
@@ -150,16 +150,19 @@ export const sweepRepos = async (store: Store): Promise<void> => {
   }
 }
 
-const MOVED: Record<MergeMove['to'], { why: string; level: EventLevel }> = {
+const MOVED: Record<PrMoveTo, { why: string; level: EventLevel }> = {
   done: { why: 'merged', level: 'info' },
   'needs-human': { why: 'was closed without merging', level: 'warn' },
+  'in-review': { why: 'is waiting for the agent’s review', level: 'info' },
+  'human-review': { why: 'is reviewed and ready for a person', level: 'info' },
+  blocked: { why: 'failed its review', level: 'warn' },
 }
 
 /** How long a PR may be missing from the list before it is worth a warning: search lags a new one. */
 const UNLISTED_GRACE_MS = 60 * 60_000
 
 /**
- * Moves each `in-review` issue whose PR merged or closed, and says so.
+ * Moves each issue whose PR decides its status where the PR says, and says so.
  * `warned` holds the issues already reported missing from the PR list, so
  * each is reported once per run.
  */
@@ -167,7 +170,7 @@ export const settleReviewedIssues = async (
   store: Store,
   warned: Set<number>,
 ): Promise<void> => {
-  const { moves, failures, unlisted } = await pollMerges(ghText, store)
+  const { moves, failures, unlisted } = await pollPrs(ghText, store)
   for (const { issue, pr, to } of moves) {
     const { why, level } = MOVED[to]
     note(
@@ -179,7 +182,7 @@ export const settleReviewedIssues = async (
   for (const { repo, error } of failures) {
     note(
       store,
-      `Could not check the PRs of the issues in review in ${repo}: ${errorText(error)}`,
+      `Could not check the PRs of the issues awaiting review in ${repo}: ${errorText(error)}`,
       'warn',
     )
   }
@@ -189,7 +192,7 @@ export const settleReviewedIssues = async (
     warned.add(issue.id)
     note(
       store,
-      `${formatIssueId(issue.id)} in ${issue.repo} is in review, but PR #${pr} is not in the repo's PR list. Check the PR, then set the issue's status on the dashboard.`,
+      `${formatIssueId(issue.id)} in ${issue.repo} is \`${issue.status}\`, but PR #${pr} is not in the repo's PR list. Check the PR, then set the issue's status on the dashboard.`,
       'warn',
     )
   }

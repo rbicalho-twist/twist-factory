@@ -2,6 +2,7 @@ import type {
   BoardColumn,
   IssueRecord,
   IssueStatus,
+  JobKind,
   JobRecord,
   RunJobPayload,
 } from './types'
@@ -13,16 +14,16 @@ import type {
 export const BOARD_COLUMNS = [
   'queue',
   'in-progress',
-  'in-review',
-  'needs-attention',
+  'agent-review',
+  'needs-human',
   'done',
 ] as const satisfies readonly BoardColumn[]
 
 export const COLUMN_TITLES: { readonly [C in BoardColumn]: string } = {
   queue: 'Queue',
   'in-progress': 'In progress',
-  'in-review': 'In review',
-  'needs-attention': 'Needs attention',
+  'agent-review': 'Agent review',
+  'needs-human': 'Needs human',
   done: 'Done',
 }
 
@@ -34,23 +35,87 @@ export const STATUS_COLUMN: { readonly [S in IssueStatus]: BoardColumn } = {
   spec: 'queue',
   queued: 'queue',
   'in-progress': 'in-progress',
-  'in-review': 'in-review',
-  blocked: 'needs-attention',
-  'needs-human': 'needs-attention',
+  'in-review': 'agent-review',
+  'human-review': 'needs-human',
+  blocked: 'needs-human',
+  'needs-human': 'needs-human',
   done: 'done',
   wontfix: 'done',
   duplicate: 'done',
 }
 
-/** Statuses that only mean "waiting for a job", which the Queue column already says. */
-const WAITING_STATUSES: ReadonlySet<IssueStatus> = new Set(['ready', 'queued'])
+/**
+ * Statuses whose badge would only repeat the column: the column's own status,
+ * or one that only waits in the Queue column for a job.
+ */
+const COLUMN_STATUSES: ReadonlySet<IssueStatus> = new Set([
+  'ready',
+  'queued',
+  'in-progress',
+  'in-review',
+  'done',
+])
 
 /**
- * True when a status badge on the card would only repeat its column: the
- * status is the column's name, or one that only waits in the Queue column for a job.
+ * True when the card needs no status badge: it would only repeat the column,
+ * or the column says what to do with a badge of its own (`humanBadge`).
  */
 export const statusBadgeIsRedundant = (status: IssueStatus): boolean =>
-  STATUS_COLUMN[status] === status || WAITING_STATUSES.has(status)
+  COLUMN_STATUSES.has(status) || STATUS_COLUMN[status] === 'needs-human'
+
+/** The PR's state decides these, so only the PR poll moves an issue into them. */
+export const PR_STATUSES: ReadonlySet<IssueStatus> = new Set([
+  'in-review',
+  'human-review',
+])
+
+/** Needs human reads failures first, then decisions, then PRs to review. */
+const NEEDS_HUMAN_RANK: Partial<Record<IssueStatus, number>> = {
+  blocked: 0,
+  'needs-human': 1,
+  'human-review': 2,
+}
+
+/**
+ * Orders two Needs human issues by kind. Ties keep their order, since sort
+ * is stable: the board's, oldest first.
+ */
+export const compareNeedsHuman = (a: IssueRecord, b: IssueRecord): number =>
+  (NEEDS_HUMAN_RANK[a.status] ?? 0) - (NEEDS_HUMAN_RANK[b.status] ?? 0)
+
+const JOB_NAMES: { readonly [K in JobKind]: string } = {
+  review: 'Review',
+  implement: 'Implement',
+  explore: 'Explore',
+  spec: 'Spec',
+}
+
+/**
+ * What a Needs human card asks of you, or null for a card in another column.
+ * A `blocked` issue names the job that failed: its latest job when that
+ * failed, or else the review of its PR, which runs as a PR job.
+ */
+export const humanBadge = (
+  issue: Pick<IssueRecord, 'status' | 'prNumber'>,
+  latestJob: Pick<JobRecord, 'kind' | 'status'> | null,
+): string | null => {
+  switch (issue.status) {
+    case 'human-review':
+      return 'Review PR'
+    case 'needs-human':
+      return 'Needs decision'
+    case 'blocked':
+      if (
+        latestJob &&
+        (latestJob.status === 'failed' || latestJob.status === 'blocked')
+      ) {
+        return `${JOB_NAMES[latestJob.kind]} failed`
+      }
+      return issue.prNumber === null ? 'Failed' : 'Review failed'
+    default:
+      return null
+  }
+}
 
 /**
  * The job an agent is working the issue in: one whose items hold the issue,

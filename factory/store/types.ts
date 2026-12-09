@@ -98,8 +98,10 @@ export type RunJobPayload =
  * - `spec`: a spec with work left.
  * - `queued`: a spec child waiting on the frontier.
  * - `in-progress`: a job holds it.
- * - `in-review`: its PR is open.
- * - `blocked`: a job failed or was interrupted.
+ * - `in-review`: its PR is open, waiting for or under the agent's review.
+ * - `human-review`: the agent reviewed its PR and marked it ready; a person
+ *   reviews and merges it.
+ * - `blocked`: a job, or the review of its PR, failed or was interrupted.
  * - `needs-human`: explore or the factory stopped here.
  * - `done`: PR merged, or spec drained.
  * - `wontfix`, `duplicate`: closed without being built.
@@ -112,6 +114,7 @@ export type IssueStatus =
   | 'queued'
   | 'in-progress'
   | 'in-review'
+  | 'human-review'
   | 'blocked'
   | 'needs-human'
   | 'done'
@@ -158,7 +161,7 @@ export type ActivityRecord = {
 }
 
 export type BoardColumn =
-  'queue' | 'in-progress' | 'in-review' | 'needs-attention' | 'done'
+  'queue' | 'in-progress' | 'agent-review' | 'needs-human' | 'done'
 
 /** The board's columns in order, each with its issues. */
 export type Board = { readonly [C in BoardColumn]: readonly IssueRecord[] }

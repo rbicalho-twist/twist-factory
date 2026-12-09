@@ -9,8 +9,8 @@ A software factory for our frontend repos. It has two parts:
   repos from a CLI.
 - **The dashboard**, the Next.js app at the root of this repo
   (`npm run dashboard`, on http://127.0.0.1:3000). It reads and writes the
-  daemon's store: a board of every issue (Queue, In progress, In review,
-  Needs attention, Done), a dialog to file a new issue, and a side sheet to
+  daemon's store: a board of every issue (Queue, In progress, Agent review,
+  Needs human, Done), a dialog to file a new issue, and a side sheet to
   edit an issue, change its status (which is how you retry, park or close
   it), and read its activity, jobs and PR.
 
@@ -30,7 +30,8 @@ npm run factory -- service install          # or run it in the background with l
 ```
 
 Then start the dashboard (`npm run dashboard`), file an issue for that
-repo, and watch its card move to In review as a draft PR appears.
+repo, and watch its card move to Agent review as a draft PR appears, then to
+Needs human, badged "Review PR", once the agent has reviewed it.
 
 [`factory/docs/factory.md`](factory/docs/factory.md) covers the rest: the
 CLI, the dashboard, local issues and their statuses, retries, the PR label

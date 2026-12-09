@@ -27,8 +27,8 @@ export const GET = (request: NextRequest) => {
   const view: BoardView = {
     queue: board.queue.map(card),
     'in-progress': board['in-progress'].map(card),
-    'in-review': board['in-review'].map(card),
-    'needs-attention': board['needs-attention'].map(card),
+    'agent-review': board['agent-review'].map(card),
+    'needs-human': board['needs-human'].map(card),
     done: board.done.map(card),
   }
   return Response.json(view)

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  compareNeedsHuman,
+  humanBadge,
   ISSUE_STATUSES,
   runningJobOf,
   runNowPayload,
@@ -85,18 +87,63 @@ describe('status badge', () => {
     expect(statusBadgeIsRedundant('queued')).toBe(true)
   })
 
+  it('leaves Needs human cards to their own badge', () => {
+    expect(statusBadgeIsRedundant('human-review')).toBe(true)
+    expect(statusBadgeIsRedundant('blocked')).toBe(true)
+    expect(statusBadgeIsRedundant('needs-human')).toBe(true)
+  })
+
   it('shows on every other status', () => {
     expect(
       ISSUE_STATUSES.filter((status) => !statusBadgeIsRedundant(status)),
-    ).toEqual([
-      'hold',
-      'explore',
-      'spec',
-      'blocked',
-      'needs-human',
-      'wontfix',
-      'duplicate',
-    ])
+    ).toEqual(['hold', 'explore', 'spec', 'wontfix', 'duplicate'])
+  })
+})
+
+describe('needs human badge', () => {
+  const job = (kind: JobRecord['kind'], status: JobRecord['status']) => ({
+    kind,
+    status,
+  })
+
+  it('asks for a PR review or a decision', () => {
+    expect(humanBadge(issue('human-review', { prNumber: 4 }), null)).toBe(
+      'Review PR',
+    )
+    expect(humanBadge(issue('needs-human'), null)).toBe('Needs decision')
+  })
+
+  it('names the job that failed', () => {
+    expect(humanBadge(issue('blocked'), job('implement', 'failed'))).toBe(
+      'Implement failed',
+    )
+    expect(humanBadge(issue('blocked'), job('explore', 'blocked'))).toBe(
+      'Explore failed',
+    )
+  })
+
+  it('blames the review when the issue’s own last job succeeded and it has a PR', () => {
+    expect(
+      humanBadge(
+        issue('blocked', { prNumber: 4 }),
+        job('implement', 'succeeded'),
+      ),
+    ).toBe('Review failed')
+    expect(humanBadge(issue('blocked'), null)).toBe('Failed')
+  })
+
+  it('has none outside Needs human', () => {
+    expect(humanBadge(issue('in-review', { prNumber: 4 }), null)).toBeNull()
+  })
+})
+
+describe('needs human order', () => {
+  it('puts failures, then decisions, then PRs to review', () => {
+    const order = (['human-review', 'needs-human', 'blocked'] as const)
+      .map((status) => issue(status))
+      .sort(compareNeedsHuman)
+      .map(({ status }) => status)
+    expect(order).toEqual(['blocked', 'needs-human', 'human-review'])
   })
 })
 

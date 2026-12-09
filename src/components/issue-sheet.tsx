@@ -39,6 +39,7 @@ import { BOARD_QUERY_KEY, issueQueryKey, POLL_MS } from '@/utils/query-keys'
 import {
   formatIssueId,
   ISSUE_STATUSES,
+  PR_STATUSES,
   runNowPayload,
 } from '../../factory/store/issues'
 import type {
@@ -263,8 +264,11 @@ const IssueControls = ({
               <SelectItem
                 key={item.value}
                 value={item.value}
-                // Only a job takes an issue in progress.
-                disabled={item.value === 'in-progress'}
+                // Only a job takes an issue in progress, and only its PR
+                // puts it in review.
+                disabled={
+                  item.value === 'in-progress' || PR_STATUSES.has(item.value)
+                }
               >
                 {item.label}
               </SelectItem>
